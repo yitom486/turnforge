@@ -221,3 +221,36 @@ fn abrupt_worker_exit_before_and_after_dispatch() {
     assert!(db.claim_next(&key(), "rt").unwrap().is_none());
     assert_eq!(db.history(&key()).unwrap()[0].output, "reconciled");
 }
+
+#[test]
+fn wrong_expected_head_does_not_even_rotate_the_ticket() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("queue");
+    let mut h = Harness::open(&path).unwrap();
+    let k = key();
+    h.enqueue(&k, "rt", "first", "one").unwrap();
+    h.enqueue(&k, "rt", "second", "two").unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let ticket = || {
+        conn.query_row(
+            "SELECT ticket FROM turns WHERE request='first'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let original = ticket();
+    assert!(h.claim_expected(&k, "rt", "second").unwrap().is_none());
+    assert_eq!(ticket(), original);
+    assert_eq!(h.status(&k, "second").unwrap(), Some(State::Queued));
+    let claim = h.claim_expected(&k, "rt", "first").unwrap().unwrap();
+    assert_ne!(ticket(), original);
+    assert_eq!(claim.input, "one");
+    let mut other = Harness::open(&path).unwrap();
+    assert!(matches!(
+        other.claim_expected(&k, "rt", "first"),
+        Err(Error::Pending)
+    ));
+    h.cancel_open(&claim.ticket).unwrap();
+    assert!(other.claim_expected(&k, "rt", "first").unwrap().is_some());
+}

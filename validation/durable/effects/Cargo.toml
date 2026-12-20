@@ -1,0 +1,36 @@
+[package]
+name = "durable-check-effects"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[features]
+composition = ["turnforge/chord", "turnforge/code-mode", "dep:rmcp-router", "dep:rmcp", "dep:serde_json", "dep:tracing"]
+
+[dev-dependencies]
+tempfile = "3"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[dependencies]
+rmcp-router = { version = "=0.13.0", default-features = false, features = ["codemode"], optional = true }
+rmcp = { version = "=3.16.0", default-features = false, features = ["server"], optional = true }
+serde_json = { version = "1", optional = true }
+tracing = { version = "0.1", optional = true }
+turnforge = { path = "../../..", default-features = false, features = ["durable-effects"] }
+agent-effects = "=0.2.1"
+agent-effects-sqlite = "=0.2.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[[bin]]
+name = "worker"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "restart"
+path = "../restart.rs"

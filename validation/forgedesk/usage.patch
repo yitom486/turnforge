@@ -1,0 +1,68 @@
+--- a/src/agent/native.rs
++++ b/src/agent/native.rs
+@@ -165,8 +165,25 @@
+                 }
+             }
+         });
++        let context = self.chat.context_usage().filter(|(_, cap)| *cap > 0);
++        let usage = self.chat.turn_usage();
++        turnforge::UsageSnapshot {
++            input_tokens: usage.as_ref().and_then(|u| u.input_tokens.try_into().ok()),
++            output_tokens: usage.as_ref().and_then(|u| u.output_tokens.try_into().ok()),
++            total_tokens: usage.as_ref().and_then(|u| u.total_tokens.try_into().ok()),
++            cached_read_tokens: usage
++                .as_ref()
++                .and_then(|u| u.cached_input_tokens.try_into().ok()),
++            cached_write_tokens: usage
++                .as_ref()
++                .and_then(|u| u.cache_write_input_tokens.try_into().ok()),
++            context_used: context.and_then(|(used, _)| used.try_into().ok()),
++            context_limit: context.and_then(|(_, cap)| cap.try_into().ok()),
++            ..Default::default()
++        }
++        .record(turnforge::UsageScope::Turn);
+         engine.feed.observe(|r| {
+-            r.context = self.chat.context_usage().filter(|(_, cap)| *cap > 0);
++            r.context = context;
+             r.finish();
+         });
+         result?;
+--- a/src/agent/acp.rs
++++ b/src/agent/acp.rs
+@@ -296,8 +296,21 @@
+                     },
+                 )
+                 .await;
++            let context = c.context_usage().filter(|(_, cap)| *cap > 0);
++            let usage = c.token_usage();
++            turnforge::UsageSnapshot {
++                input_tokens: usage.and_then(|u| u.input_tokens.try_into().ok()),
++                output_tokens: usage.and_then(|u| u.output_tokens.try_into().ok()),
++                total_tokens: usage.and_then(|u| u.total_tokens.try_into().ok()),
++                cached_read_tokens: usage.and_then(|u| u.cached_read_tokens?.try_into().ok()),
++                cached_write_tokens: usage.and_then(|u| u.cached_write_tokens?.try_into().ok()),
++                context_used: context.and_then(|(used, _)| used.try_into().ok()),
++                context_limit: context.and_then(|(_, cap)| cap.try_into().ok()),
++                ..Default::default()
++            }
++            .record(turnforge::UsageScope::Session);
+             feed.observe(|r| {
+-                r.context = c.context_usage().filter(|(_, cap)| *cap > 0);
++                r.context = context;
+                 r.finish();
+             });
+             feed.update(|p: &mut Progress| p.controls = Some(Controls::read(c)));
+--- a/src/agent.rs
++++ b/src/agent.rs
+@@ -169,9 +169,10 @@
+             wake,
+             report: Default::default(),
+         };
++        let trace = turnforge::TraceContext::capture();
+         let join = thread::Builder::new()
+             .name("forge-turn".into())
+-            .spawn(move || request.dispatch(cancel, updates, next, receiver))?;
++            .spawn(move || trace.in_scope(|| request.dispatch(cancel, updates, next, receiver)))?;
+         Ok((
+             Self {
+                 stop,

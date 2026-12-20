@@ -1,23 +1,32 @@
 [package]
 name = "turnforge"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
+license = "MIT"
 description = "TurnForge: durable agent workflows, scoped conversations and tool approvals with pluggable runtimes"
 repository = "https://github.com/yitom486/turnforge"
 readme = "README.md"
 publish = ["crates-io"]
-include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/README.md"]
+include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE-MIT"]
 
 [features]
 default = ["sqlite"]
+chord = ["dep:tokio"]
+durable-effects = ["dep:agent-effects"]
+code-mode = ["dep:rmcp-router", "dep:serde_json", "dep:tokio", "dep:tokio-util"]
 sqlite = ["dep:rusqlite", "dep:serde_json"]
 mcp = ["sqlite", "dep:rmcp", "dep:tokio", "dep:schemars", "dep:serde_json"]
 mcp-stdio = ["mcp", "rmcp/transport-io"]
 mcp-interop = ["mcp", "rmcp/client", "tokio/time"]
 stdio-interop = ["mcp-interop", "mcp-stdio", "tokio/process"]
-acp = ["sqlite", "dep:base64", "dep:agentpools-acp-engine"]
+session-controls = ["dep:serde_json"]
+acp-runtime = ["session-controls", "dep:base64", "dep:agentpools-acp-engine"]
+acp = ["acp-runtime", "sqlite"]
 
 [dependencies]
+agent-effects = { version = "=0.2.1", optional = true }
+rmcp-router = { version = "=0.13.0", default-features = false, features = ["codemode"], optional = true }
+tokio-util = { version = "0.7", optional = true }
 base64 = { version = "0.22.1", optional = true }
 sha2 = "0.10.9"
 infer = { version = "0.19", default-features = false }

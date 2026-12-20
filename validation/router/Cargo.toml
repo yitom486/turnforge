@@ -1,0 +1,26 @@
+[package]
+name = "turnforge-check-router"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+turnforge = { path = "../..", default-features = false, features = ["chord", "code-mode"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+rmcp-router = { version = "=0.13.0", features = ["codemode"] }
+rmcp = { version = "=3.16.0", default-features = false, features = ["server", "macros", "client", "transport-async-rw"] }
+serde_json = "1"
+tokio-util = "0.7"
+
+[features]
+with-mcp = ["turnforge/mcp"]
+
+[dev-dependencies]
+tempfile = "3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }

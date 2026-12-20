@@ -1,0 +1,25 @@
+[package]
+name = "durable-check-turnforge"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dev-dependencies]
+tempfile = "3"
+
+[dependencies]
+turnforge = { path = "../../.." }
+
+[[bin]]
+name = "worker"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "restart"
+path = "../restart.rs"

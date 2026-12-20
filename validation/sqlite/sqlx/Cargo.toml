@@ -1,0 +1,18 @@
+[package]
+name = "bench-sqlx"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "bench-sqlx"
+path = "main.rs"
+
+[profile.release]
+strip = true
+
+[dependencies]
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "time", "sync", "macros"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }

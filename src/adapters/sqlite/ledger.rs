@@ -1,3 +1,4 @@
+mod evidence;
 mod images;
 use super::{SqliteStore, changed, transaction};
 use crate::{
@@ -111,39 +112,11 @@ impl ExecutionStore for SqliteStore {
     }
 
     fn claim_next(&mut self, key: &Key, runtime: &str) -> Result<Option<Claim>> {
-        let tx = transaction(&mut self.0)?;
-        let Some((id, resume)) = session(&tx, key, runtime)? else {
-            return Ok(None);
-        };
-        if tx
-            .prepare("SELECT 1 FROM turns WHERE session=? AND phase IN ('opening','sent')")?
-            .exists([id])?
-        {
-            return Err(Error::Pending);
-        }
-        let claim = tx.query_row(
-            "UPDATE turns SET phase='opening',ticket=lower(hex(randomblob(16)))
-             WHERE seq=(SELECT seq FROM turns WHERE session=? AND phase='queued' ORDER BY seq LIMIT 1)
-             RETURNING ticket,request,input,seq,images",
-            [id],
-            |r| Ok((
-                Ticket(r.get(0)?), r.get(1)?, r.get(2)?,
-                r.get::<_, i64>(3)?, r.get::<_, String>(4)?,
-            )),
-        ).optional()?;
-        let Some((ticket, request, input, seq, manifest)) = claim else {
-            return Ok(None);
-        };
-        let images = images::load(&tx, seq, &manifest)?;
-        let claim = Claim {
-            ticket,
-            request,
-            input,
-            resume,
-            images,
-        };
-        tx.commit()?;
-        Ok(Some(claim))
+        self.claim_head(key, runtime, None)
+    }
+
+    fn claim_expected(&mut self, key: &Key, runtime: &str, request: &str) -> Result<Option<Claim>> {
+        self.claim_head(key, runtime, Some(request))
     }
 
     fn bind(&mut self, ticket: &Ticket, thread: &str) -> Result<()> {
@@ -196,6 +169,24 @@ impl ExecutionStore for SqliteStore {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    fn settle_turn(
+        &mut self,
+        ticket: &Ticket,
+        evidence: crate::TurnEvidence,
+        output: Option<&str>,
+    ) -> Result<()> {
+        evidence::settle(&mut self.0, ticket, evidence, output)
+    }
+
+    fn turn_evidence(
+        &self,
+        key: &Key,
+        profile: &str,
+        request: &str,
+    ) -> Result<Option<crate::TurnEvidence>> {
+        evidence::read(&self.0, key, profile, request)
     }
 
     fn confirm_cancel(&mut self, ticket: &Ticket) -> Result<()> {
@@ -358,5 +349,49 @@ impl ConversationStore for SqliteStore {
                 cancelled: r.get(5)?,
             }),
         )?)
+    }
+}
+
+impl SqliteStore {
+    fn claim_head(
+        &mut self,
+        key: &Key,
+        runtime: &str,
+        expected: Option<&str>,
+    ) -> Result<Option<Claim>> {
+        let tx = transaction(&mut self.0)?;
+        let Some((id, resume)) = session(&tx, key, runtime)? else {
+            return Ok(None);
+        };
+        if tx
+            .prepare("SELECT 1 FROM turns WHERE session=? AND phase IN ('opening','sent')")?
+            .exists([id])?
+        {
+            return Err(Error::Pending);
+        }
+        let claim = tx.query_row(
+            "UPDATE turns SET phase='opening',ticket=lower(hex(randomblob(16)))
+             WHERE seq=(SELECT seq FROM turns WHERE session=?1 AND phase='queued' ORDER BY seq LIMIT 1)
+             AND (?2 IS NULL OR request=?2)
+             RETURNING ticket,request,input,seq,images",
+            params![id,expected],
+            |r| Ok((
+                Ticket(r.get(0)?), r.get(1)?, r.get(2)?,
+                r.get::<_, i64>(3)?, r.get::<_, String>(4)?,
+            )),
+        ).optional()?;
+        let Some((ticket, request, input, seq, manifest)) = claim else {
+            return Ok(None);
+        };
+        let images = images::load(&tx, seq, &manifest)?;
+        let claim = Claim {
+            ticket,
+            request,
+            input,
+            resume,
+            images,
+        };
+        tx.commit()?;
+        Ok(Some(claim))
     }
 }

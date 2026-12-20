@@ -1,0 +1,43 @@
+[package]
+name = "turnforge-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native CLI sessions, streaming events and durable turn receipts for Rust applications"
+repository = "https://github.com/yitom486/turnforge"
+publish = false
+
+[lib]
+# Local source selection for the same library and tests as the Git candidate.
+path = "../src/lib.rs"
+
+[[test]]
+name = "desktop"
+path = "../tests/desktop.rs"
+
+[workspace]
+
+[features]
+default = ["sqlite"]
+sqlite = ["turnforge/sqlite"]
+chord = ["turnforge/chord"]
+codex-reconcile = []
+runtime-events = []
+native-events = []
+runtime-mcp = []
+code-mode = ["turnforge/code-mode"]
+durable-effects = ["turnforge/durable-effects"]
+session-controls = ["turnforge/session-controls"]
+
+[dependencies]
+turnforge = { path = "../../..", version = "=0.1.5", default-features = false }
+acp-client = { path = "../../../../acp-client", version = "=0.1.0", default-features = false, features = ["runtimes"] }
+agent-client-protocol = "=5.9.0"
+base64 = "0.23"
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"

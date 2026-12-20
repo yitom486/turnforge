@@ -1,10 +1,15 @@
-//! Exercise dispatch without SQLite, ACP, Node, or an external model.
+//! Exercise dispatch with a host-owned store. Only the optional bridge test needs Node.
 use std::cell::RefCell;
 use std::rc::Rc;
 use turnforge::{
-    Channel, Claim, Error, Harness, Key, Result, Start, Ticket,
+    Channel, Error, Harness, Key, Result, Start, Ticket,
     ports::{ExecutionStore, Runtime, RuntimeError, Session},
 };
+
+#[cfg(feature = "acp-runtime")]
+mod fixtures;
+
+const EXISTING: &str = "00000000-0000-4000-8000-000000000001";
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
 
@@ -26,16 +31,12 @@ impl ExecutionStore for Store {
         }
         Ok(Start::Ready {
             ticket: Ticket::from_token("token".into()),
-            resume: Some("existing".into()),
+            resume: Some(EXISTING.into()),
         })
     }
 
-    fn claim_next(&mut self, _: &Key, _: &str) -> Result<Option<Claim>> {
-        Ok(None)
-    }
-
     fn bind(&mut self, _: &Ticket, id: &str) -> Result<()> {
-        if id != "existing" {
+        if id != EXISTING {
             return Err(Error::ThreadMismatch);
         }
         self.0.borrow_mut().push("bind");
@@ -95,7 +96,7 @@ impl Runtime for Engine {
 
     fn open(&self, resume: Option<&str>) -> std::result::Result<Self, Failure> {
         self.0.borrow_mut().push("open");
-        assert_eq!(resume, Some("existing"));
+        assert_eq!(resume, Some(EXISTING));
         if self.1 == Some(Failure::Open) {
             return Err(Failure::Open);
         }
@@ -109,13 +110,23 @@ impl Session for Engine {
         if self.1 == Some(Failure::WrongThread) {
             "wrong"
         } else {
-            "existing"
+            EXISTING
         }
     }
 
     fn run(&mut self, input: &str) -> std::result::Result<String, Failure> {
         assert_eq!(input, "question");
         self.0.borrow_mut().push("send");
+        if self.1.is_none() {
+            turnforge::UsageSnapshot {
+                input_tokens: Some(17),
+                cached_read_tokens: Some(0),
+                output_tokens: Some(-9),
+                cost_usd: Some(f64::NAN),
+                ..Default::default()
+            }
+            .record(turnforge::UsageScope::Turn);
+        }
         match self.1 {
             Some(e @ (Failure::Disconnected | Failure::Cancelled)) => Err(e),
             _ => Ok("answer".into()),
@@ -192,7 +203,7 @@ fn reopening_blocks_ambiguous_sends_until_reconciliation() {
     let Start::Ready { ticket, .. } = app.begin(&key, "test", "seed", "first").unwrap() else {
         panic!("new conversation")
     };
-    app.bind(&ticket, "existing").unwrap();
+    app.bind(&ticket, EXISTING).unwrap();
     app.complete(&ticket, "first reply").unwrap();
     for request in ["a", "b"] {
         app.enqueue(&key, "test", request, "question").unwrap();
@@ -225,4 +236,250 @@ fn reopening_blocks_ambiguous_sends_until_reconciliation() {
         *log.borrow(),
         ["open", "send", "close", "open", "send", "close"]
     );
+}
+
+#[cfg(feature = "acp-runtime")]
+#[test]
+fn acp_replay_empty_queue_and_precancel_do_not_launch_an_engine() {
+    use turnforge::acp::{AcpEngineConfig, AcpError, CancellationToken};
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = AcpEngineConfig::new(dir.path());
+    cfg.program = dir.path().join("absent-engine");
+    let cancel = CancellationToken::default();
+    let key = Key::new("app", "p", Channel::Main, "default");
+    let log = Log::default();
+    let mut app = Harness::with_store(Store(log.clone()));
+    assert_eq!(
+        app.ask_acp(&key, "local", "cached", "question", &cfg, &cancel)
+            .unwrap(),
+        "cached answer"
+    );
+    assert!(
+        app.run_next_acp(&key, "local", &cfg, &cancel)
+            .unwrap()
+            .is_none()
+    );
+    cancel.cancel();
+    assert!(matches!(
+        app.ask_acp(&key, "local", "new", "question", &cfg, &cancel),
+        Err(AcpError::Cancelled)
+    ));
+    assert_eq!(*log.borrow(), ["reserve"]);
+}
+
+#[cfg(feature = "acp-runtime")]
+#[test]
+#[ignore = "requires Node and the published ACP sidecar, see README"]
+fn acp_restores_the_host_session_without_builtin_storage() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = fixtures::config(dir.path());
+    fs::write(dir.path().join(EXISTING), r#"["previous"]"#).unwrap();
+    let key = Key::new("app", "p", Channel::Main, "default");
+    let log = Log::default();
+    let mut app = Harness::with_store(Store(log.clone()));
+    let cancel = turnforge::CancellationToken::default();
+    assert_eq!(
+        app.ask_acp(&key, "local", "new", "question", &cfg, &cancel)
+            .unwrap(),
+        "previous|question"
+    );
+    assert_eq!(*log.borrow(), ["reserve", "bind", "commit"]);
+    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert!(calls.lines().any(|method| method == "session/load"));
+    assert!(!calls.lines().any(|method| method == "session/new"));
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|method| *method == "session/prompt")
+            .count(),
+        1
+    );
+}
+
+#[cfg(feature = "acp-runtime")]
+#[test]
+fn direct_scope_and_cancel_are_checked_before_launch() {
+    use turnforge::acp::{
+        AcpEngineConfig, AcpError, CancellationToken, Prompt, SessionRef, run_acp,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = AcpEngineConfig::new(dir.path());
+    cfg.program = dir.path().join("absent-engine");
+    cfg.engine_runtime = "custom".into();
+    let cancel = CancellationToken::default();
+    let key = Key::new("app", "p", Channel::Main, "default");
+    let mut saved = SessionRef {
+        key: key.clone(),
+        profile: "other".into(),
+        engine_runtime: "custom".into(),
+        session_id: EXISTING.into(),
+    };
+    let run = |reference: &SessionRef| {
+        run_acp(
+            &key,
+            "local",
+            "req",
+            Prompt {
+                text: "hello",
+                images: &[],
+            },
+            Some(reference),
+            &cfg,
+            (&cancel).into(),
+        )
+    };
+    assert!(matches!(
+        run(&saved),
+        Err(AcpError::Ledger(Error::RuntimeMismatch))
+    ));
+    saved.profile = "local".into();
+    saved.engine_runtime = "pi-native".into();
+    assert!(matches!(
+        run(&saved),
+        Err(AcpError::Ledger(Error::RuntimeMismatch))
+    ));
+    saved.engine_runtime = "custom".into();
+    saved.key = Key::new("app", "other", Channel::Main, "default");
+    assert!(matches!(
+        run(&saved),
+        Err(AcpError::Ledger(Error::ThreadMismatch))
+    ));
+    saved.key = key.clone();
+    saved.session_id.clear();
+    assert!(matches!(run(&saved), Err(AcpError::Ledger(Error::Invalid))));
+    saved.session_id = EXISTING.into();
+    let mut conflicting = cfg.clone();
+    conflicting.resume_session_id = Some(EXISTING.into());
+    let error = run_acp(
+        &key,
+        "local",
+        "req",
+        Prompt {
+            text: "hello",
+            images: &[],
+        },
+        None,
+        &conflicting,
+        (&cancel).into(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("scoped resume"));
+    cancel.cancel();
+    assert!(matches!(run(&saved), Err(AcpError::Cancelled)));
+}
+
+#[cfg(feature = "acp-runtime")]
+#[test]
+#[ignore = "requires Node and the published ACP sidecar, see README"]
+fn direct_restores_exactly_once_and_never_retries_incomplete_turns() {
+    use turnforge::acp::{AcpError, CancellationToken, Prompt, SessionRef, run_acp};
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = fixtures::config(dir.path());
+    let cancel = CancellationToken::default();
+    let key = Key::new("app", "p", Channel::Main, "default");
+    let run = |text: &str, resume: Option<&SessionRef>| {
+        run_acp(
+            &key,
+            "local",
+            text,
+            Prompt { text, images: &[] },
+            resume,
+            &cfg,
+            (&cancel).into(),
+        )
+    };
+    let first = run("one", None).unwrap();
+    assert_eq!(first.output, "one");
+    assert!(first.usage.is_none());
+    let mut saved = first.session;
+    let next = run("two", Some(&saved)).unwrap();
+    assert_eq!(next.output, "one|two");
+    assert_eq!(next.session.session_id, saved.session_id);
+    assert!(matches!(
+        run("truncate", Some(&saved)),
+        Err(AcpError::Incomplete(_))
+    ));
+    saved.session_id = EXISTING.into();
+    assert!(run("never sent", Some(&saved)).is_err());
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    let count = |method| calls.lines().filter(|m| *m == method).count();
+    assert_eq!(count("session/new"), 1);
+    assert_eq!(count("session/load"), 3);
+    assert_eq!(count("session/prompt"), 3);
+}
+
+#[test]
+fn native_turns_are_observable_without_a_bridge_or_duplicate_usage() {
+    use turnforge::{UsageScope, UsageSnapshot};
+    // Other dispatch tests run in parallel without a subscriber.
+    let _quiet = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
+    let out = tempfile::NamedTempFile::new().unwrap();
+    let file = out.reopen().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || file.try_clone().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let mut app = Harness::with_store(Store(Log::default()));
+        let key = Key::new(
+            "private-work",
+            "private-owner",
+            Channel::Topic,
+            "private-name",
+        );
+        let engine = Engine(Log::default(), None);
+        app.ask(&key, "private-id", "question", &engine).unwrap();
+        app.ask(&key, "cached", "private-replay", &engine).unwrap();
+        assert!(app.run_next(&key, &engine).unwrap().is_none());
+        for error in [Failure::Open, Failure::Cancelled] {
+            assert_eq!(
+                app.ask(
+                    &key,
+                    "private-id",
+                    "question",
+                    &Engine(Log::default(), Some(error))
+                ),
+                Err(error)
+            );
+        }
+        UsageSnapshot::default().record(UsageScope::Snapshot);
+        UsageSnapshot {
+            total_tokens: Some(100),
+            context_limit: Some(512),
+            ..Default::default()
+        }
+        .record(UsageScope::Session);
+    });
+    let log = std::fs::read_to_string(out.path()).unwrap();
+    for label in ["completed", "replayed", "empty", "error", "cancelled"] {
+        let rows = log
+            .lines()
+            .filter(|line| {
+                line.contains("runtime.turn")
+                    && line.contains(&format!("outcome=\"{label}\""))
+                    && line.contains("elapsed_ms=")
+            })
+            .count();
+        assert_eq!(rows, 1, "{log}");
+    }
+    let usage = log
+        .lines()
+        .filter(|line| line.contains("operation=\"usage\""))
+        .collect::<Vec<_>>();
+    assert_eq!(usage.len(), 2, "{log}");
+    assert!(usage[0].contains("runtime.turn") && usage[0].contains("scope=\"turn\""));
+    assert!(usage[0].contains("input_tokens=17") && usage[0].contains("cached_read_tokens=0"));
+    assert!(usage[1].contains("scope=\"session\"") && usage[1].contains("total_tokens=100"));
+    for field in [
+        "private-",
+        EXISTING,
+        "question",
+        "answer",
+        "output_tokens",
+        "cost_usd",
+    ] {
+        assert!(!log.contains(field), "{log}");
+    }
 }

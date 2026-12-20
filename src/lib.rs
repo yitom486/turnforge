@@ -1,24 +1,33 @@
 #![cfg_attr(feature = "sqlite", doc = include_str!("../README.md"))]
 mod adapters;
 mod application;
+#[cfg(feature = "chord")]
+pub mod chord;
+#[cfg(feature = "code-mode")]
+pub mod code_mode;
 mod domain;
+#[cfg(feature = "durable-effects")]
+pub mod durable;
 mod image;
 pub use image::{Attachment, Image, ImageRef, MAX_IMAGE_BYTES, MAX_IMAGES};
 pub mod memory;
 mod policy;
+mod receipt;
+pub use receipt::{DispatchStage, NativeTurn, PendingTurn, TurnEvidence, TurnOutcome};
 pub mod ports;
-#[cfg(feature = "acp")]
+#[cfg(feature = "session-controls")]
 pub mod session_controls;
 mod telemetry;
-pub use agentpools::CancellationToken;
+pub use agentpools::{CancelRegistration, CancellationToken};
 pub use policy::{Allowance, Attempt, WorkflowPolicy, WorkflowUsage};
+pub use telemetry::{ToolStats, TraceContext, UsageScope, UsageSnapshot};
 mod workflow;
 pub use workflow::{
     Checkpoint, Evidence, PendingStep, Step, StepAction, StepClaim, StepResult, Task,
     UnfinishedWorkflow,
 };
 
-#[cfg(feature = "acp")]
+#[cfg(feature = "acp-runtime")]
 pub use adapters::acp;
 #[cfg(feature = "mcp")]
 pub use adapters::mcp;

@@ -1,4 +1,4 @@
-#![cfg(feature = "acp")]
+#![cfg(feature = "session-controls")]
 use serde_json::{Value, json};
 use turnforge::session_controls::plan;
 fn state() -> Value {
@@ -72,4 +72,28 @@ fn dispatches_only_compatible_controls() {
     );
     s["controls"]["steering"] = json!("queue");
     assert!(plan(&s, json!({"op":"steer","text":"wait"})).is_err());
+}
+
+#[test]
+fn host_connection_receives_only_supported_requests_and_keeps_its_error() {
+    use turnforge::session_controls::dispatch;
+    let mut session = state();
+    session["active"] = json!(true);
+    let cmd = json!({"op": "steer", "text": "follow up"});
+    let calls = std::cell::Cell::new(0);
+    let send = |method: &str, args: &Value| -> Result<(), &'static str> {
+        calls.set(calls.get() + 1);
+        assert_eq!(method, "session/steer");
+        assert_eq!(
+            args,
+            &json!({"sessionId":"only-this-session","promptText":"follow up"})
+        );
+        Err("connection closed")
+    };
+    session["controls"]["steering"] = json!("queue");
+    assert!(dispatch(&session, cmd.clone(), send).is_err());
+    assert_eq!(calls.get(), 0);
+    session["controls"]["steering"] = json!("inject");
+    assert_eq!(dispatch(&session, cmd, send), Err("connection closed"));
+    assert_eq!(calls.get(), 1);
 }

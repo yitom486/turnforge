@@ -1,10 +1,17 @@
 # TurnForge
 
-TurnForge 是一个用 Rust 编写的智能体运行框架。它保存会话与工作流进度，支持中断恢复、工具审批和按权限共享记忆。应用可以通过 `Runtime` 和 `Session` 接入自己的智能体，也可以启用 `acp`，通过 AgentPools 的 ACP 适配器发送图文和音频请求和接收实时事件。
+TurnForge 为上层应用提供可组合的 Rust 智能体运行能力。宿主可以沿用自己的会话、存储和调度策略，按需接入执行恢复、追踪和进程内 Chord。ACP 连接通过 AgentPools 和 acp-client 复用用户安装的智能体，Code Mode 按引擎声明透传。
 
 ## 使用 TurnForge
 
-Rust 项目可以在 `Cargo.toml` 中固定 Git 版本。仅使用本地会话和工作流时，可以省略 `acp` 功能。
+Rust 核心包 0.1.5 发布后可通过 crates.io 接入。仅使用本地会话和工作流时，可以省略 `acp` 功能。
+
+```toml
+[dependencies]
+turnforge = { version = "0.1.5", features = ["acp"] }
+```
+
+需要保留旧版接口的项目可以继续固定 Git 标签。
 
 ```toml
 [dependencies]
@@ -12,6 +19,42 @@ turnforge = { git = "https://github.com/yitom486/turnforge.git", tag = "v0.1.4",
 ```
 
 [Node.js / Bun](bindings/node/README.md) 和 [Python](bindings/python/README.md) 通过原生模块使用同一套 Rust 实现。可从 [GitHub Releases](https://github.com/yitom486/turnforge/releases) 下载与平台匹配的安装包。
+
+### 当前源码的按需接入
+
+桌面应用通过 [turnforge-native](bindings/native/README.md) 复用核心库、旧 SQLite 回执及本机 CLI。ForgeDesk 使用[统一运行时本地预览](bindings/native/preview/README.md)接入目录、方言和会话组。可在[固定提交预演](validation/forgedesk/README.md#验证固定提交的候选包)中验证同一份运行时代码与旧库的兼容性。
+
+下表针对本地源码。上面的发布标签仍沿用原有的 `acp` 入口。只使用轻量功能时，在依赖上设置 `default-features = false`，并检查同一程序中其他依赖是否又启用了 `sqlite`。
+
+| 宿主需要 | Cargo 功能 | 使用方式 | 启用内置 SQLite |
+| --- | --- | --- | --- |
+| 自有运行时和执行存储 | 不开启额外功能 | `Harness::with_store`、`Runtime`、`Session` | 否 |
+| 已有 ACP 连接，只需校验和发送控制请求 | `session-controls` | `session_controls::plan` 或 `dispatch`，由宿主提供发送函数 | 否 |
+| 宿主只需执行单轮并保存会话引用 | `acp-runtime` | `acp::run_acp`，无需实现存储接口 | 否 |
+| 通过 ACP 发起请求，自行保存执行状态 | `acp-runtime` | `Harness::with_store` 和 `ask_acp`，包含会话控制 | 否 |
+| 进程内调用、状态和事件订阅 | `chord` | `chord::Host` | 否 |
+| 自带 agent-effects 运行时的工具写入 | `durable-effects` | `durable::EffectScope` | 否 |
+| 显式启用本地 QuickJS | `code-mode` | `code_mode::LocalCodeMode` | 否 |
+| 本地执行记录和工作流 | `sqlite`（默认） | `Harness::open` | 是 |
+| 沿用完整 ACP 接入 | `acp` | 等价于 `acp-runtime` 加 `sqlite`，支持 `SharedAcp` | 是 |
+| 沿用内置记忆 MCP 服务 | `mcp` 或 `mcp-stdio` | 独立于 ACP 按需启用 | 是 |
+
+例如，宿主已有存储，希望通过 ACP 调用智能体并将能力暴露给本地组件。假设 TurnForge 在相邻目录，可这样声明依赖。
+
+```toml
+[dependencies]
+turnforge = { path = "../turnforge", default-features = false, features = ["acp-runtime", "chord"] }
+```
+
+`ask_acp` 是同步调用，仍需可用的 ACP 桥与智能体。宿主已有活动连接时，`session-controls` 可以直接复用该连接，无需新建桥。启用 `acp-runtime` 不会自动安装存储适配器、队列或追踪导出器。
+
+### 宿主自行管理会话和执行记录
+
+当前源码提供 [Rust `acp::run_acp`](src/adapters/acp/direct.rs)、[Node.js / Bun `runAcp`](bindings/node/README.md#直接执行一轮) 和 [Python `run_acp`](bindings/python/README.md#直接执行一轮)。三端都可以直接发送一轮，沿用原生 Code Mode、附件、事件、审批和取消。每次调用独立打开和关闭 ACP 连接，保留引擎原生会话。此路径不打开 TurnForge 数据库，不写入第二份聊天记录。Node 和 Python 的完整安装包仍含 SQLite 兼容功能。
+
+1. 首轮省略恢复引用。宿主从可信配置提供 `key`、`profile` 和引擎参数，按账号和原生存储目录区分 `profile`。收到完整结果后保存 `session`。返回值还包括 `output` 和可选的 `usage`，缺失的测量值保留为空。
+2. 后续将完整 `session` 作为 `resume` 传回。三端可交换相同的 JSON 引用。恢复前核对工作区、主体、频道、会话名、运行时和配置名，恢复失败直接报错。引用可被修改，宿主须先鉴权，从可信存储读取引用，禁止直接采信客户端或模型提交的引用和引擎配置。
+3. 宿主负责串行化、去重和异常核对。`request` 仅关联事件，同一请求再次调用会再次执行。首次调用中断可能拿不到原生会话引用，外部操作仍可能已经生效。遇到结果不明时先核对，避免盲目重发。需要派发前记录会话和执行票据时，使用 `Harness` 配合宿主的 `ExecutionStore` 或内置 SQLite。
 
 ### 0.1.4 会话控制
 
@@ -22,6 +65,71 @@ turnforge = { git = "https://github.com/yitom486/turnforge.git", tag = "v0.1.4",
 ### 从 0.1.2 升级
 
 0.1.3 起，Rust、Node.js / Bun 和 Python 都用 `turnforge` 导入，入口类保留 `Harness`。MCP 程序和内置服务名变更为 `turnforge-memory`，Chord 本地服务名变更为 `turnforge.conversation`。升级前备份数据库并同时更新宿主与工具的启动配置。宿主首次打开旧库时迁移内置记忆工具的授权，原有会话范围不变。
+
+## Rust 进程内 Chord 原型
+
+本地源码可单独开启 `chord`，同时设置 `default-features = false`。无需 SQLite、Node、额外进程或常驻任务。见 [Rust 调用示例](src/chord.rs)。这是进程内的类型化接口，与 Node 侧的 [Pi Chord 适配器](bindings/node/chord.mts) 独立，不实现 Pi 传输协议、热重载或持久化文档。
+
+- 宿主为每个引擎、账号和会话单独创建 `chord::Host`，在处理函数中绑定可信连接与权限。仅向获授权的调用方分发 `reference()`。宿主负责并发策略，处理函数通过当前执行器运行，沿用调用方的追踪上下文。
+- 只读窗口使用 `Host::observer()`，无需分发调用权限。仅需发布状态和事件时可直接创建 `chord::Publisher`。观察者可以独立等待 `changed()`，发布端关闭后仍能读取 `snapshot()`。原生任务的用法见[多窗口只读订阅](bindings/native/README.md#多窗口只读订阅)。
+- `watch()` 保留最新状态。读取后及时释放借用，避免阻塞更新。`subscribe()` 只接收后续事件，慢订阅者遇到 `Lagged` 时重新读取状态。状态和事件各自更新，不能作为持久执行回执。
+- `call()` 为每次调用传入独立的取消令牌。释放宿主会使旧引用失效，并请求所有在途调用停止。丢弃已经派发、仍在等待的调用 Future 时，只请求该次调用的子任务停止。已完成调用的令牌会解除关联。处理函数需主动响应取消，调用方不能仅凭取消信号重试外部写入。
+- `Host::new` 适用于任意回复类型。处理函数返回 `Result` 且需要区分业务成功和失败时，使用 `Host::with_result_handler`。两种构造方式都保留原始回复，调用者可分别处理外层的 Chord 错误与内层业务错误。
+
+## 可选的工具级恢复与 Code Mode
+
+以下两个 Rust 功能均默认关闭，可分别使用。只需 ACP 原生能力时，两者均可省略。
+
+### 工具写入的恢复
+
+宿主已使用 `agent-effects = "=0.2.1"` 时，开启 `durable-effects`。用可信的 `Key` 和能区分引擎与账号的稳定 profile 创建 `durable::EffectScope`。同一次外部写入的所有重试沿用同一个调用 ID。同一请求内多次写入应各有自己的 ID。
+
+```rust
+# #[cfg(feature = "durable-effects")]
+# fn prepare<S: agent_effects::EffectStore>(runtime: &agent_effects::Runtime<S>)
+#     -> turnforge::Result<agent_effects::EffectBuilder<S>> {
+use turnforge::{Channel, Key, durable::EffectScope};
+let key = Key::new("workspace", "owner", Channel::Topic, "session");
+let scope = EffectScope::new(&key, "codex/account-a")?;
+let write = scope.write(runtime, "ticket.create", "turn-7/write-1", &"ticket input")?;
+# Ok(write)
+# }
+```
+
+`write` 返回社区库的 `EffectBuilder`。宿主调用 `.run(...)`，在回调中执行实际工具并传递 `ctx.idempotency_key()`。默认按不可逆写入处理。只有接收端确实执行去重时才声明 `remote_idempotency(true)`。同一工具和调用 ID 更换输入将触发上游输入校验。未确认的结果必须核对，不能因脚本超时或取消重放整段脚本。
+
+需要关联跨任务追踪时，用 `write.run(turnforge::durable::traced_action(action))`。在发起写入时包装回调，每次调用独立捕获订阅器和父 span。通过本地 Code Mode 调用工具时，TurnForge 会在工具任务中恢复调用方的追踪上下文。[组合测试](validation/durable/effects/tests/composition.rs)展示了 Chord、QuickJS 和单次写入的完整示例。第三方库与宿主可能自行记录工具名和其他字段，采集端应按目标过滤。
+
+宿主负责运行时、存储、审批和恢复。输入与回执可能按原文持久化，凭据留在宿主。不要给已有执行记录再建一份副本，也不要把已有的外部幂等键直接切换到新命名空间。若使用 `agent-effects-sqlite 0.2.1`，需避免同时开启当前内置 SQLite。可组合 `default-features = false`、`acp-runtime` 和 `durable-effects`。
+
+### 原生优先，宿主按需提供本地工具
+
+`AcpEngineConfig::code_mode` 由 AgentPools 传给 acp-client 协商。设为 `Some(true)` 请求开启，`Some(false)` 请求关闭，`None` 保留底层默认值。未声明 PTC 的引擎维持原生工具模式。即使编译了 `code-mode`，ACP 也不会自动启动本地执行器。
+
+宿主选择本地执行时，开启 `code-mode` 并使用 `rmcp-router = "=0.13.0"`，本机构建需要 C 编译器。每个授权范围单独创建一个 `LocalCodeMode`。只把获准的工具加入目录，显式设置路由或分组的 `Exposure::CODE_MODE_ONLY` 或 `Exposure::ALL`。以下示例从已有目录和调用器生成只读执行器。
+
+```rust
+# #[cfg(feature = "code-mode")]
+# fn local(manifest: &rmcp_router::RouterManifest, invoker: std::sync::Arc<dyn rmcp_router::codemode::ToolInvoker>)
+#     -> Result<turnforge::code_mode::LocalCodeMode, turnforge::code_mode::Error> {
+use rmcp_router::codemode::ExecutionConfig;
+use turnforge::code_mode::LocalCodeMode;
+let config = ExecutionConfig::builder()
+    .read_only_only(true)
+    .max_tool_calls(8)
+    .max_concurrent_executions(2)
+    .timeout(std::time::Duration::from_secs(3))
+    .build();
+let local = LocalCodeMode::new(manifest, invoker, config)?;
+# Ok(local)
+# }
+```
+
+`declarations()` 返回过滤后的 TypeScript 声明。`execute(code, &cancel).await` 每次使用独立 QuickJS 环境，可直接传入 Chord 子令牌。实例达到并发上限时立即返回 `Error::Busy`，上限 0 沿用上游的不限并发语义。脚本失败、超时和取消保留在 `ExecuteOutput` 中，调用方应检查 `ok` 与 `error`。
+
+可在创建后调用 `local.with_revocation(token.clone())`，为一个授权范围绑定独立的撤销信号。`token.cancel()` 会请求中止该范围内的活动脚本并拒绝后续执行。每次执行仍有自己的取消信号。参见[原生 MCP 与会话撤权](bindings/native/preview/README.md#原生-mcp-与会话撤权)。
+
+目录提供元数据，实际调用由宿主的 `ToolInvoker` 负责。每次派发前都要校验身份、权限和参数，权限变化时更新目录。工具注解只供过滤。脚本、输出及日志可能含敏感信息。进程内执行与宿主共享进程资源，未验证恶意脚本隔离。
 
 ## 核心与适配器
 
@@ -34,7 +142,9 @@ turnforge = { git = "https://github.com/yitom486/turnforge.git", tag = "v0.1.4",
 | `ports` | 用 `ExecutionStore`、`ConversationStore`、`MemoryStore`、`WorkflowStore` 约定存储行为，用 `Runtime` 和 `Session` 约定运行时行为 |
 | `adapters` | SQLite 事务和迁移、ACP 会话、默认只读的 MCP 服务 |
 
-仅接入执行流程的存储只需实现 `ExecutionStore`。替代实现必须原子地领取请求、校验票据和绑定原生会话，保证同一会话最多有一条正在打开或已获准发送的请求。运行时只有在确认请求未发送或执行已停止时才能报告取消。默认的 SQLite 实现可通过关闭默认功能移除，内置 ACP 和 MCP 功能会启用 SQLite。
+仅接入执行流程的存储只需实现 `ExecutionStore`。只处理直接调用的宿主可以省略 `claim_next`，默认返回 `Ok(None)`。支持排队的实现需覆盖该方法，原子领取对应会话和运行配置下的请求。替代实现必须原子地领取请求、校验票据和绑定原生会话，保证同一会话最多有一条正在打开或已获准发送的请求。运行时只有在确认请求未发送或执行已停止时才能报告取消。宿主负责检查自己的待核对记录。内置的 `pending` 查询和历史接口另需 `ConversationStore`。
+
+宿主授权特定队首时可用 `Harness::claim_expected` 或 `run_expected`。SQLite 在同一条更新语句中核对队首 ID，队首不符时不改变票据。自带队列可覆盖 `ExecutionStore::claim_expected`，兼容实现先领取再释放不匹配项。自带存储如需保留原生轮次关联，可另行实现 `ports::TurnCheckpointStore`。参见[长连接的队列和核对说明](bindings/native/preview/README.md#指定队首与桌面附件)。
 
 ## 会话边界
 
@@ -62,7 +172,7 @@ assert!(db.history(&main)?.is_empty());
 3. 完整回答使用 `complete` 保存。请求执行期间不持有数据库事务。重放已完成请求直接读取结果。
 4. 遇到中断，使用 `pending` 查询。若 `dispatched` 为假，确认旧执行已停止后使用 `cancel_open` 释放预留，再重试。若为真，说明已获准发送，无法据此确定引擎是否收到请求。先核对引擎状态和可能的外部副作用。确认完整结果后调用 `complete`，或确认旧执行已停止并决定放弃后调用 `abandon`。放弃会保留原请求 ID，且不会回滚原生会话。不会自动重发状态不明的请求。
 
-启用 `acp` 时，`Harness::ask_acp` 封装前三步。宿主传入可信的 `AcpEngineConfig`、取消令牌和稳定的非敏感 profile。profile 应能区分不同智能体、账户及会话存储位置。引擎须支持持久会话和恢复。默认每次新请求打开并关闭一次连接，禁用临时会话，恢复失败时不切换到新会话。仅将非空、以 `end_turn` 正常结束且成功关闭的回复记为完成。错误后检查 `pending`。
+启用 `acp-runtime` 或 `acp` 时，`Harness::ask_acp` 封装前三步。宿主传入可信的 `AcpEngineConfig`、取消令牌和稳定的非敏感 profile。profile 应能区分不同智能体、账户及会话存储位置。引擎须支持持久会话和恢复。默认每次新请求打开并关闭一次连接，禁用临时会话，恢复失败时不切换到新会话。仅将非空、以 `end_turn` 正常结束且成功关闭的回复记为完成。错误后检查 `pending`。
 
 ## 图片、音频、流式事件与审批
 
@@ -118,6 +228,10 @@ assert_eq!(db.claim_next(&key, "local")?.unwrap().request, "r1");
 执行中使用专属的 `CancellationToken` 请求停止。领取前令牌已取消时，队列保持原样。领取后，只有确认未发送或原请求明确返回取消且连接成功关闭，适配器才记录取消。仅收到取消指令的回执、等待取消超时或结果不确定时，需核对 `pending`。其他后端自行确认已停止并完成资源清理后才能调用 `confirm_cancel`。取消不会撤销工具已经产生的副作用。
 
 数据库首次打开时在事务内迁移到版本 9。升级保留版本 1 至 8 的会话、原生 ID、旧票据、回复、已有记忆、顺序任务和任务图。旧记录只统计能确认的发送，无法追溯升级前的重试次数。旧版程序无法读取升级后的数据库。队列和会话共用一份请求记录。
+
+[原生长连接预览](bindings/native/preview/README.md) 使用 `Harness::settle_turn` 写入回执与执行证据。SQLite 首次使用此接口时在原库中增加 `turn_execution` 表，沿用版本 9。它仅保存发送阶段、接受、排队、运行标志及结果，不复制消息正文。`Harness::turn_evidence` 按 Key、运行配置和请求 ID 查询，返回空值时仍需检查 `status` 和 `pending`。断线后不能根据证据缺失推断请求未发送。
+
+`Harness::pending_turns(workspace, principal, channel, profile)` 只读查询当前范围内的未决轮次，返回绑定状态、已有执行证据和检查点标记。列表包含尚在运行的任务，不能直接作为重试清单。参见[查询待核对轮次](bindings/native/preview/README.md#查询待核对轮次)和[按需透传原生事件](bindings/native/preview/README.md#受信任宿主的原生事件)。
 
 ## 步骤级恢复
 
@@ -277,15 +391,38 @@ cargo build --locked --features mcp-stdio --bin turnforge-memory
 
 ## 遥测与跨语言绑定
 
+宿主可以从已有 `tracing` 订阅器收集下列 span。完成的调用会在 span 中记录 `outcome` 和 `elapsed_ms`。有同名结束事件时只统计一次。库不安装全局订阅器或导出器。
+
+| span | 结果含义 |
+| --- | --- |
+| `chord.call` | `returned` 表示收到普通回复。`with_result_handler` 细分为 `ok` 和 `error`。派发前取消记为 `cancelled`，引用失效为 `closed`，派发后放弃等待为 `dropped`。 |
+| `runtime.turn` | 原生 `Runtime` 的 `ask` 与 `run_next` 区分 `completed`、`replayed`、`empty`、`cancelled` 和 `error`。 |
+| `acp.turn` | 区分 `completed`、`replayed`、`empty`、`pending`、`cancelled` 及引擎和存储错误。 |
+| `code_mode.execute` | 记录 `tool_calls`，区分 `ok`、`busy`、`cancelled`、`timeout` 与 `error`，不记录脚本和执行结果正文。 |
+| `code_mode.tool` | 本地脚本实际调用的工具，记录调用耗时和结果，不记录名称、参数和返回值。 |
+| `durable.action` | 使用 `durable::traced_action` 包装后，记录实际写入回调的结果。回执重放跳过回调，最终提交状态由 agent-effects 判定。 |
+| `workflow.operation` | 记录工作流操作结果，包括预算耗尽、延期重试、超时和票据失效。 |
+
+`chord.call` 单独记录 `cancel_requested`。处理函数收到取消信号后仍然返回有效回执时，沿用回执的实际结果。未被轮询过的 Future 不触发调用或追踪。状态与事件订阅不写入消息正文。
+
+宿主需要跨线程关联一次调用时，派发前用 `TraceContext::capture()` 捕获当前订阅器和父 span。同步工作线程通过 `trace.in_scope(|| ...)` 执行，异步任务通过 `trace.bind(future)` 逐次恢复上下文。每次派发单独捕获，避免长期持有父 span。该对象只传递追踪信息，会话身份和授权仍由宿主管理。
+
+宿主通过 Rust acp-client 等原生连接执行时，在 `Session::run` 内对引擎上报的最终数值调用一次 `UsageSnapshot::record`。`UsageScope::Turn` 表示本轮增量，`Session` 表示会话累计，`Snapshot` 用于统计区间未知的快照，`LastCall` 表示最近一次模型调用。推理 Token 是独立的观测值，不额外加到总量。只有已知本轮边界时才能按轮累加。恢复后缺少基线时保留未知值，仍可单独报告上下文占用。参见 [ForgeDesk 验证](validation/forgedesk/README.md)。
+
+通过 AgentPools 使用 ACP 适配器时，只创建 `acp.turn`，避免重复计数。ACP 在收到带用量的引擎响应时，最多发出一次 `operation="usage"` 事件。仅记录已识别的非负数字，包括 `input_tokens`、`output_tokens`、`total_tokens`、`cached_read_tokens`、`cached_write_tokens`、`context_used`、`context_limit` 和 `cost_usd`。缺失值省略，显式的零保留。使用 AgentPools 选定的用量快照，不累加流式更新，不从上下文占用推算账单。重放已有回执时不重复上报。
+
+
+[原生 Rust 接入包](bindings/native/README.md#工具统计与用量)的独立轮次和长连接在执行返回时通过 `turnforge::runtime` 发出一次 `operation="tools"` 事件。`ToolStats` 只记录本轮工具数量、终态分布、可计时数量和本地累计耗时。`partial` 提示采集不完整。回放不重复上报。启用 `chord` 可在进程内按轮次订阅工具统计、上下文和用量。
+
 工作流通过 `turnforge::workflow` 发出 `tracing` 事件。宿主应在启动并发任务之前初始化订阅器。范围涵盖创建、领取、发送、执行、完成、扩展、重试与核对。工作线程沿用调用方订阅器和父级 span，内部 ACP 调用也可关联。每个工作流有独立的随机 `trace_id`，跨重启保持稳定。库记录步骤位置、尝试序号、状态类别、耗时与退避时间，不记录输入、输出、票据、用户标识或错误原文。宿主回调自行输出的内容需自行脱敏。
 
-`Harness::turn_counts` 按会话读取各请求状态的当前数量，无需查询原文。启用 ACP 后通过 Rust `tracing` 发出操作类型、共享模式、结果类别和耗时。缓存重放、空队列、执行完成和失败有不同标记。库不安装全局订阅器或导出器。计数是当前数据库快照，追踪是单次调用的观测记录，两者不能直接替代模型用量统计。
+`Harness::turn_counts` 按会话读取各请求状态的当前数量，无需查询原文。计数是当前数据库快照，追踪是单次调用的观测记录，两者不能直接替代模型用量统计。
 
 [Python](bindings/python/README.md) 和 [Node](bindings/node/README.md) 复用 `bindings/core` 中的 Rust 命令处理与权限规则。Node 可选加载 Chord 的本地只读适配器，使用 Pi Telemetry 的上下文。核心库和 Python 不依赖 Chord，适配器无需独立进程。
 
 ## TypeScript 原生绑定
 
-[bindings/node](bindings/node/README.md) 使用 napi-rs。Node 或 Bun 进程直接调用 Rust。现有 `acp-client` 仍负责与智能体通信。可用 `shareAcp` 显式复用支持多会话的桥接进程。Code Mode 通过智能体的能力协商启用，执行环境由智能体提供。Harness 不再额外启动执行器。
+[bindings/node](bindings/node/README.md) 使用 napi-rs。Node 或 Bun 进程直接调用 Rust。现有 `acp-client` 仍负责与智能体通信。可用 `shareAcp` 显式复用支持多会话的桥接进程。Code Mode 通过智能体的能力协商启用，执行环境由智能体提供。ACP 路径不会额外启动执行器。
 
 在仓库根安装测试依赖并构建本机模块。Pi 验证需要已安装的 Pi CLI，使用回环地址上的受控模型响应检查实际工具输出。
 
@@ -306,6 +443,10 @@ npm run test:pi --prefix bindings/node
 
 ```sh
 cargo test --locked --no-default-features --test ports
+cargo test --locked --no-default-features --features session-controls --test controls
+cargo test --locked --no-default-features --features acp-runtime --test ports
+cargo test --locked --no-default-features --features chord --test chord
+cargo test --locked --no-default-features --features chord --doc
 ```
 
 默认配置另外需要能编译 SQLite 的 C 编译器。
@@ -318,6 +459,7 @@ cargo test --locked
 
 ```sh
 npm ci --prefix tests/fixtures --ignore-scripts --no-audit --no-fund
+cargo test --locked --no-default-features --features acp-runtime --test ports -- --include-ignored
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features -- --include-ignored

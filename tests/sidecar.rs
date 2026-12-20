@@ -1,36 +1,12 @@
-#![cfg(feature = "acp")]
-use std::{fs, path::Path, time::Duration};
+#![cfg(all(feature = "acp-runtime", feature = "sqlite"))]
+use std::{fs, time::Duration};
 use turnforge::{
     Channel, Error, Harness, Key,
     acp::{AcpEngineConfig, AcpError, CancellationToken},
 };
 
-fn config(dir: &Path) -> AcpEngineConfig {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let js = std::env::var_os("ACP_ENGINE_JS")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            root.join("tests/fixtures/node_modules/@yitom/acp-client/dist/sidecar.cjs")
-        });
-    assert!(
-        js.exists(),
-        "Install the pinned ACP bridge first (see README)"
-    );
-    let mut cfg = AcpEngineConfig::new(dir);
-    cfg.program = "node".into();
-    cfg.args = vec![js.into()];
-    cfg.engine_runtime = "custom".into();
-    cfg.custom_command = Some("node".into());
-    cfg.custom_args = vec![
-        root.join("tests/fixtures/agent.mjs").display().to_string(),
-        dir.display().to_string(),
-    ];
-    cfg.data_dir = Some(dir.join("engine"));
-    cfg.handshake_timeout = Duration::from_secs(10);
-    cfg.prompt_timeout = Duration::from_secs(10);
-    cfg.inherit_stderr = false;
-    cfg
-}
+mod fixtures;
+use fixtures::config;
 
 #[test]
 #[ignore = "requires Node and the published ACP sidecar, see README"]
@@ -366,4 +342,77 @@ fn workflow_deadline_cancels_acp_and_waits_for_cleanup() {
     // Cancelling a prompt does not prove absence of tool effects.
     assert!(db.pending_step(&key, "run").unwrap().unwrap().dispatched);
     assert!(matches!(db.claim_step(&key, "run"), Err(Error::Pending)));
+}
+
+#[test]
+#[ignore = "requires Node and the published ACP sidecar, see README"]
+fn engine_usage_is_redacted_and_never_counted_again_on_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path());
+    let mut db = Harness::open(":memory:").unwrap();
+    let key = Key::new(
+        "private-work",
+        "private-user",
+        Channel::Topic,
+        "private-session",
+    );
+    let token = CancellationToken::default();
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let file = output.reopen().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || file.try_clone().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        for _ in 0..2 {
+            assert_eq!(
+                db.ask_acp(
+                    &key,
+                    "local",
+                    "private-request",
+                    "probe-usage",
+                    &cfg,
+                    &token
+                )
+                .unwrap(),
+                "private-reply"
+            );
+        }
+        db.ask_acp(&key, "local", "other", "no-usage", &cfg, &token)
+            .unwrap();
+    });
+    let log = fs::read_to_string(output.path()).unwrap();
+    assert!(!log.contains("private-") && !log.contains("probe-usage"));
+    assert_eq!(log.matches("input_tokens=17").count(), 1, "{log}");
+    assert!(log.contains("output_tokens=6"), "{log}");
+    assert!(log.contains("cached_read_tokens=0"), "{log}");
+    assert!(!log.contains("cached_write_tokens="), "{log}");
+}
+
+#[test]
+#[ignore = "requires Node and the published ACP sidecar, see README"]
+fn code_mode_is_negotiated_by_the_engine_per_session() {
+    for (capability, requested, expected) in [
+        ("ptc", true, "ptc"),
+        ("ptc", false, "native"),
+        ("none", true, "native"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.custom_args.push(capability.into());
+        cfg.code_mode = Some(requested);
+        let key = Key::new("app", "user", Channel::Topic, "thread");
+        let mut db = Harness::open(":memory:").unwrap();
+        let token = CancellationToken::default();
+        assert_eq!(
+            db.ask_acp(&key, "test", "1", "hello", &cfg, &token)
+                .unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("mode")).unwrap(),
+            expected
+        );
+    }
 }

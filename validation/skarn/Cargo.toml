@@ -1,0 +1,20 @@
+[package]
+name = "turnforge-check-skarn"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+turnforge = { path = "../..", default-features = false, features = ["chord"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+skarn-codemode = "=1.0.1"
+rmcp = { version = "=3.16.0", default-features = false, features = ["server", "macros"] }
+serde_json = "1"
+
+[features]
+with-mcp = ["turnforge/mcp"]

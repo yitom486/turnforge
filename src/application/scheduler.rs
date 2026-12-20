@@ -68,14 +68,10 @@ impl<S: WorkflowStore> Harness<S> {
                     break;
                 }
                 let sender = tx.clone();
-                let subscriber = tracing::dispatcher::get_default(Clone::clone);
+                let trace = telemetry::TraceContext::for_span(span.clone());
                 let spawned = thread::Builder::new().spawn_scoped(scope, move || {
-                    let result = tracing::dispatcher::with_default(&subscriber, || {
-                        span.in_scope(|| {
-                            attempt::execute(&claim, |ctx| {
-                                execute(&claim.step, &claim.effect_id, ctx)
-                            })
-                        })
+                    let result = trace.in_scope(|| {
+                        attempt::execute(&claim, |ctx| execute(&claim.step, &claim.effect_id, ctx))
                     });
                     let _ = sender.send((span, claim, result));
                 });

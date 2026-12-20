@@ -1,0 +1,33 @@
+[package]
+name = "turnforge-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Compatibility entry until the runtime catalog is reachable from upstream Git.
+[lib]
+path = "src/legacy.rs"
+
+[workspace]
+
+[features]
+default = ["sqlite"]
+sqlite = ["turnforge/sqlite"]
+chord = ["turnforge/chord"]
+code-mode = ["turnforge/code-mode"]
+durable-effects = ["turnforge/durable-effects"]
+session-controls = ["turnforge/session-controls"]
+
+[dependencies]
+turnforge = { path = "../..", default-features = false }
+acp-client = { git = "https://github.com/yitom486/acp-client-rs", rev = "29ad5a2b6eb1dfac901339d4d907d4cbbe86e2e4", default-features = false, features = ["codex", "stdio"] }
+agent-client-protocol = "=5.9.0"
+base64 = "0.23"
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"

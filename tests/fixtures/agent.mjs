@@ -91,6 +91,14 @@ for await (const line of createInterface({ input: process.stdin })) {
         reply({ stopReason: 'end_turn' })
         break
       }
+      if (text === 'probe-usage') {
+        chunk(sessionId, 'private-reply')
+        reply({
+          stopReason: 'end_turn',
+          usage: { inputTokens: 17, outputTokens: 6, cachedReadTokens: 0, totalTokens: 23, metadata: 'private-usage' },
+        })
+        break
+      }
       if (text === 'stream') {
         for (const update of [
           {

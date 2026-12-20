@@ -1,4 +1,4 @@
-#[cfg(feature = "acp")]
+#[cfg(feature = "acp-runtime")]
 pub mod acp;
 #[cfg(feature = "mcp")]
 pub mod mcp;

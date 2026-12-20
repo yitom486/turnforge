@@ -1,0 +1,85 @@
+name: Native Rust
+on:
+  pull_request:
+    paths:
+      - "bindings/native/**"
+      - "validation/forgedesk/candidate.py"
+      - "src/**"
+      - "Cargo.*"
+      - ".github/workflows/native.yml"
+  workflow_dispatch:
+    inputs:
+      preview:
+        type: boolean
+        default: false
+        description: Also test the preview when its acp-client revision is published
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: turnforge
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: turnforge
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yitom486/acp-client-rs
+          ref: 29ad5a2b6eb1dfac901339d4d907d4cbbe86e2e4
+          path: fixtures
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Build pinned desktop test peers
+        run: cargo build --manifest-path ../fixtures/Cargo.toml --locked --features test-agent,codex --bin codex-test-server --bin acp-test-agent
+      - name: Check the stable native package
+        working-directory: turnforge/bindings/native
+        env:
+          FORGEDESK_TEST_CODEX: ${{ github.workspace }}/fixtures/target/debug/codex-test-server${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          cargo fmt --check
+          cargo check --locked --no-default-features --features chord
+          cargo clippy --locked --all-targets --features chord -- -D warnings
+          cargo test --locked --features chord -- --include-ignored
+      - uses: actions/checkout@v4
+        if: inputs.preview
+        with:
+          repository: yitom486/acp-client-rs
+          ref: c4cfe96a021d3ad5a9219d685331b5d7bde8b0dd
+          path: acp-client
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build runtime test peers
+        if: inputs.preview
+        run: cargo build --manifest-path ../acp-client/Cargo.toml --locked --features test-agent,runtimes --bin codex-test-server --bin runtime-test-agent
+      - name: Check the native preview and Git candidate
+        if: inputs.preview
+        working-directory: turnforge/bindings/native/preview
+        env:
+          FORGEDESK_TEST_CODEX: ${{ github.workspace }}/fixtures/target/debug/codex-test-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/turnforge/target/native
+          TURNFORGE_RUNTIME_PEERS: ${{ github.workspace }}/acp-client/target/debug
+        run: |
+          cargo fmt --check
+          features=chord,codex-reconcile,runtime-events,runtime-mcp,native-events
+          cargo check --locked --no-default-features --features "$features"
+          cargo clippy --locked --all-targets --features "$features" -- -D warnings
+          cargo test --locked --features "$features" -- --include-ignored
+          cd ../../..
+          python validation/forgedesk/candidate.py target/native-candidate
+          cd target/native-candidate
+          cargo check --frozen --no-default-features --features "$features"
+          cargo test --frozen --features "$features" -- --include-ignored

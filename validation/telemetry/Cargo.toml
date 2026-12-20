@@ -1,0 +1,22 @@
+[package]
+name = "turnforge-check-telemetry"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dependencies]
+turnforge = { path = "../..", default-features = false, features = ["chord"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.33.1", features = ["testing"] }
+tracing-opentelemetry = "=0.34.0"
+tracing-subscriber = "0.3"
+tracing = "0.1"
+
+[features]
+acp = ["turnforge/acp"]

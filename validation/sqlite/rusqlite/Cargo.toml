@@ -1,0 +1,21 @@
+[package]
+name = "bench-rusqlite"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "bench-rusqlite"
+path = "main.rs"
+
+[profile.release]
+strip = true
+
+[dependencies]
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "time", "sync", "macros"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+
+[features]
+blocking = []

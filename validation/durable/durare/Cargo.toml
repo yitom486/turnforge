@@ -1,0 +1,26 @@
+[package]
+name = "durable-check-durare"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.dev]
+debug = 0
+
+[dev-dependencies]
+tempfile = "3"
+
+[dependencies]
+durare = { version = "=0.5.0", default-features = false, features = ["sqlite"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[[bin]]
+name = "worker"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "restart"
+path = "../restart.rs"

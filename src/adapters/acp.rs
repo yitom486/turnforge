@@ -10,7 +10,11 @@ pub use agentpools_acp_engine::AcpEngineConfig;
 use agentpools_acp_engine::{
     AcpEngineBackend, AcpEngineError, AcpEnginePrompt, AcpEngineResponse, SharedAcpEngineBackend,
 };
+mod direct;
+pub use crate::telemetry::UsageSnapshot as AcpUsage;
+pub use direct::{AcpReply, SessionRef, run_acp};
 mod live;
+#[cfg(feature = "sqlite")]
 mod shared;
 use crate::Image;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -37,6 +41,7 @@ impl<'a> From<&'a CancellationToken> for Control<'a> {
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub use shared::SharedAcp;
 type Session = Box<dyn AgentSession<AcpEnginePrompt, AcpEngineResponse, AcpEngineError>>;
 
@@ -150,10 +155,9 @@ impl ports::Runtime for AcpRuntime<'_> {
     }
 
     fn open_turn(&self, claim: &crate::Claim) -> Result<AcpSession, AcpError> {
-        let mut session = self.open(claim.resume.as_deref())?;
-        session.request = claim.request.clone();
-        session.images = claim.images.clone();
-        Ok(session)
+        Ok(self
+            .open(claim.resume.as_deref())?
+            .with_prompt(&claim.request, &claim.images))
     }
     fn open(&self, resume: Option<&str>) -> Result<AcpSession, AcpError> {
         let auto = self.route.config.auto_approve_permissions
@@ -190,6 +194,23 @@ impl ports::Session for AcpSession {
     }
 
     fn run(&mut self, input: &str) -> Result<String, AcpError> {
+        self.send(input).map(|(output, _)| output)
+    }
+
+    fn close(mut self) -> Result<(), AcpError> {
+        self.session.close()?;
+        Ok(())
+    }
+}
+
+impl AcpSession {
+    fn with_prompt(mut self, request: &str, images: &[Image]) -> Self {
+        self.request = request.to_owned();
+        self.images = images.to_vec();
+        self
+    }
+
+    fn send(&mut self, input: &str) -> Result<(String, Option<AcpUsage>), AcpError> {
         let mut content = Vec::new();
         if !input.is_empty() {
             content.push(serde_json::json!({"type":"text","text":input}));
@@ -209,15 +230,14 @@ impl ports::Session for AcpSession {
             None => execute(prompt),
         }
         .map_err(engine_failure)?;
+        let usage = response
+            .usage
+            .as_ref()
+            .and_then(crate::telemetry::acp_usage);
         if response.stop_reason != "end_turn" {
             return Err(AcpError::Incomplete(response.stop_reason));
         }
-        Ok(response.text)
-    }
-
-    fn close(mut self) -> Result<(), AcpError> {
-        self.session.close()?;
-        Ok(())
+        Ok((response.text, usage))
     }
 }
 
@@ -304,13 +324,7 @@ impl<S: ExecutionStore> Harness<S> {
                 cancel: control.cancel,
                 live: control.interaction.map(Arc::new),
             };
-            let result = self.run_next(key, &engine)?;
-            let label = if result.is_some() {
-                "completed"
-            } else {
-                "empty"
-            };
-            Ok((result, label))
+            self.run_next_observed(key, &engine)
         })
     }
 

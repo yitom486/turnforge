@@ -13,8 +13,9 @@ impl<S: ExecutionStore> Harness<S> {
         input: &str,
         runtime: &R,
     ) -> Result<String, R::Error> {
-        self.ask_observed(key, request, input, &[], runtime)
-            .map(|(answer, _)| answer)
+        crate::telemetry::runtime_turn("ask", || {
+            self.ask_observed(key, request, input, &[], runtime)
+        })
     }
 
     pub(crate) fn ask_observed<R: Runtime>(
@@ -44,10 +45,42 @@ impl<S: ExecutionStore> Harness<S> {
         key: &Key,
         runtime: &R,
     ) -> Result<Option<Turn>, R::Error> {
+        crate::telemetry::runtime_turn("run_next", || self.run_next_observed(key, runtime))
+    }
+
+    pub(crate) fn run_next_observed<R: Runtime>(
+        &mut self,
+        key: &Key,
+        runtime: &R,
+    ) -> Result<(Option<Turn>, &'static str), R::Error> {
+        self.run_head(key, runtime, None)
+    }
+
+    /// Dispatch the exact queue head authorized by the host.
+    pub fn run_expected<R: Runtime>(
+        &mut self,
+        key: &Key,
+        request: &str,
+        runtime: &R,
+    ) -> Result<Option<Turn>, R::Error> {
+        crate::telemetry::runtime_turn("run_next", || self.run_head(key, runtime, Some(request)))
+    }
+
+    fn run_head<R: Runtime>(
+        &mut self,
+        key: &Key,
+        runtime: &R,
+        expected: Option<&str>,
+    ) -> Result<(Option<Turn>, &'static str), R::Error> {
         runtime.check_cancelled()?;
-        self.claim_next(key, runtime.profile())?
-            .map(|claim| self.dispatch(claim, runtime))
-            .transpose()
+        let head = match expected {
+            Some(request) => self.claim_expected(key, runtime.profile(), request)?,
+            None => self.claim_next(key, runtime.profile())?,
+        };
+        match head {
+            Some(claim) => Ok((Some(self.dispatch(claim, runtime)?), "completed")),
+            None => Ok((None, "empty")),
+        }
     }
 
     fn release_unsent<E: RuntimeError>(&mut self, ticket: &Ticket, error: E) -> Result<Turn, E> {
