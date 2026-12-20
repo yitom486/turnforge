@@ -192,6 +192,20 @@ impl<S: ConversationStore> Harness<S> {
     }
 }
 
+impl<S: crate::ports::SessionSummaryStore> Harness<S> {
+    /// Completed sessions, most recently active first. Use unfinished() for
+    /// the separate queue and unresolved dispatches.
+    pub fn summaries(
+        &self,
+        workspace: &str,
+        principal: &str,
+        channel: Channel,
+    ) -> Result<Vec<crate::SessionSummary>> {
+        validate(&[workspace, principal])?;
+        self.store.summaries(workspace, principal, channel)
+    }
+}
+
 impl<S: crate::ports::TurnCheckpointStore> Harness<S> {
     /// Save a server-issued native turn ID for a bound, unresolved request.
     /// A checkpoint failure cannot authorize resending the prompt.

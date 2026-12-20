@@ -41,7 +41,8 @@ pub use adapters::mcp;
 pub use adapters::sqlite::SqliteStore;
 pub(crate) use domain::validate;
 pub use domain::{
-    Channel, Claim, Key, Pending, Start, State, Ticket, Turn, TurnCounts, Unfinished,
+    Channel, Claim, Key, Pending, SessionSummary, Start, State, Ticket, Turn, TurnCounts,
+    Unfinished,
 };
 
 /// Application entry point. The default adapter preserves Harness::open(path).

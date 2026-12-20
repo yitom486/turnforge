@@ -5,6 +5,7 @@ mod workflow;
 
 pub use runtime::{Runtime, RuntimeError, Session};
 pub use storage::{
-    ConversationStore, ExecutionStore, MemoryStore, PendingTurnStore, TurnCheckpointStore,
+    ConversationStore, ExecutionStore, MemoryStore, PendingTurnStore, SessionSummaryStore,
+    TurnCheckpointStore,
 };
 pub use workflow::WorkflowStore;

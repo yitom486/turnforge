@@ -32,7 +32,7 @@ acp-runtime = ["session-controls", "dep:base64", "dep:agentpools-acp-engine"]
 acp = ["acp-runtime", "sqlite"]
 
 [dependencies]
-acp-client = { version = "=0.1.0", default-features = false, features = ["runtimes"], optional = true }
+acp-client = { path = "../acp-client-rs", version = "=0.1.0", default-features = false, features = ["runtimes"], optional = true }
 agent-client-protocol = { version = "=5.9.0", optional = true }
 agent-effects = { version = "=0.2.1", optional = true }
 rmcp-router = { version = "=0.13.0", default-features = false, features = ["codemode"], optional = true }

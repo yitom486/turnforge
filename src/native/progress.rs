@@ -14,6 +14,8 @@ pub enum Phase {
     Completed,
     Replayed,
     Cancelled,
+    /// Opening the session failed before dispatch, and the ledger released the claim.
+    SetupFailed,
     /// The worker did not return a successful or confirmed cancellation receipt.
     CheckReceipt,
 }
@@ -25,6 +27,7 @@ struct State {
     phase: Phase,
     reviews: usize,
     inputs: usize,
+    open_failed: bool,
 }
 
 impl State {
@@ -61,6 +64,7 @@ impl Default for Progress {
             phase: Phase::Connecting,
             reviews: 0,
             inputs: 0,
+            open_failed: false,
         })))
     }
 }
@@ -78,6 +82,10 @@ impl Progress {
 
     pub(crate) fn executing(&self) {
         self.0.lock().unwrap().refresh();
+    }
+
+    pub(super) fn open_failed(&self) {
+        self.0.lock().unwrap().open_failed = true;
     }
 
     pub(super) fn stopping(&self) {
@@ -125,6 +133,7 @@ impl Worker {
     }
 
     pub(super) fn finish(self, result: &Result<Reply, Error>) {
+        let open_failed = self.0.0.lock().unwrap().open_failed;
         self.finish_phase(match result {
             Ok(reply) if reply.stop == Stop::Replay => Phase::Replayed,
             Ok(_) => Phase::Completed,
@@ -132,6 +141,8 @@ impl Worker {
                 Error::Client(super::ClientError::Cancelled)
                 | Error::Ledger(crate::Error::Cancelled),
             ) => Phase::Cancelled,
+            // A conflict or a failed cleanup still needs review.
+            Err(Error::Client(_)) if open_failed => Phase::SetupFailed,
             Err(_) => Phase::CheckReceipt,
         });
     }

@@ -148,27 +148,33 @@ impl Session {
                         chat.prompt_steerable(input, steering, cancel, emit),
                     ))?;
                 }
-                let usage = chat.turn_usage();
-                record(
-                    &self.shared,
-                    chat.context_usage(),
-                    UsageScope::Turn,
-                    UsageSnapshot {
-                        input_tokens: usage.as_ref().and_then(|u| u.input_tokens.try_into().ok()),
-                        output_tokens: usage.as_ref().and_then(|u| u.output_tokens.try_into().ok()),
-                        total_tokens: usage.as_ref().and_then(|u| u.total_tokens.try_into().ok()),
-                        reasoning_tokens: usage
-                            .as_ref()
-                            .and_then(|u| u.reasoning_output_tokens.try_into().ok()),
-                        cached_read_tokens: usage
-                            .as_ref()
-                            .and_then(|u| u.cached_input_tokens.try_into().ok()),
-                        cached_write_tokens: usage
-                            .as_ref()
-                            .and_then(|u| u.cache_write_input_tokens.try_into().ok()),
-                        ..Default::default()
-                    },
-                );
+                // A resumed thread has no known starting snapshot. Keep the
+                // server's cumulative interval explicit instead of treating it
+                // as a new turn, or fabricating a delta from the last call.
+                let turn = chat.turn_usage();
+                let (scope, usage) = match turn.as_ref() {
+                    Some(t) => (UsageScope::Turn, Some(t)),
+                    None => (UsageScope::Session, chat.token_usage().map(|u| &u.total)),
+                };
+                if let Some(u) = usage {
+                    record(
+                        &self.shared,
+                        chat.context_usage(),
+                        scope,
+                        UsageSnapshot {
+                            input_tokens: u.input_tokens.try_into().ok(),
+                            output_tokens: u.output_tokens.try_into().ok(),
+                            total_tokens: u.total_tokens.try_into().ok(),
+                            reasoning_tokens: u.reasoning_output_tokens.try_into().ok(),
+                            cached_read_tokens: u.cached_input_tokens.try_into().ok(),
+                            cached_write_tokens: chat
+                                .reported_cache_write(turn.is_some())
+                                .then(|| u.cache_write_input_tokens.try_into().ok())
+                                .flatten(),
+                            ..Default::default()
+                        },
+                    );
+                }
                 if *verify && self.shared.io.block_on(chat.verify_selection()).is_err() {
                     self.shared.verification_failed.set(true);
                 }

@@ -7,6 +7,53 @@ fn topic() -> Key {
 }
 
 #[test]
+fn summaries_include_only_scoped_completed_turns_without_decoding_media() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite");
+    let mut h = Harness::open(&path).unwrap();
+    let other = Key::new("workspace", "alice", Channel::Topic, "writing");
+    let foreign = Key::new("workspace", "bob", Channel::Topic, "reading");
+    let k = topic();
+    for (key, thread, id, input) in [
+        (&k, "a", "1", "  首行🙂\n不显示"),
+        (&other, "b", "2", "second"),
+        (&k, "a", "3", "follow-up"),
+        (&foreign, "c", "4", "private"),
+    ] {
+        let Start::Ready { ticket, .. } = h.begin(key, "agent", id, input).unwrap() else {
+            panic!()
+        };
+        h.bind(&ticket, thread).unwrap();
+        h.complete(&ticket, "output").unwrap();
+    }
+    h.begin(&other, "agent", "5", "pending").unwrap();
+    // Deliberately corrupt a media reference in this isolated fixture.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE turns SET images='[{}]' WHERE request='2'", [])
+        .unwrap();
+    assert!(h.history(&other).is_err());
+    let rows = h.summaries("workspace", "alice", Channel::Topic).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (&*rows[0].name, &*rows[0].title, rows[0].turn_count),
+        ("reading", "首行🙂", 2)
+    );
+    assert_eq!((&*rows[1].title, rows[1].turn_count), ("second", 1));
+    assert!(rows[0].last_sequence > rows[1].last_sequence);
+    assert!(
+        h.summaries("workspace", "alice", Channel::Main)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        h.summaries("other", "alice", Channel::Topic)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn topics_continue_after_restart_without_appearing_in_main_history() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("sessions.sqlite");

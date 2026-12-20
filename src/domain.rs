@@ -146,6 +146,16 @@ pub struct Unfinished {
     pub durable: bool,
 }
 
+/// Completed turns only. The preview is the first nonblank line of the
+/// first completed input, bounded to 96 Unicode scalar values.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub name: String,
+    pub title: String,
+    pub turn_count: i64,
+    pub last_sequence: i64,
+}
+
 /// Current ledger inventory. Retries and replays do not inflate the figures.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct TurnCounts {

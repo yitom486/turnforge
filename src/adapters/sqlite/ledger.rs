@@ -197,6 +197,45 @@ impl ExecutionStore for SqliteStore {
     }
 }
 
+impl crate::ports::SessionSummaryStore for SqliteStore {
+    fn summaries(
+        &self,
+        workspace: &str,
+        principal: &str,
+        channel: Channel,
+    ) -> Result<Vec<crate::SessionSummary>> {
+        // Aggregate only keys/counters. Fetch one input per session by rowid.
+        let mut stmt = self.0.prepare(
+            "WITH completed AS (
+                SELECT s.id, s.name, MIN(t.seq) AS first_seq, MAX(t.seq) AS last_seq, COUNT(*) AS n
+                FROM sessions s JOIN turns t ON t.session=s.id
+                WHERE s.workspace=? AND s.principal=? AND s.channel=? AND t.phase='done'
+                GROUP BY s.id
+             )
+             SELECT c.name, t.input, c.n, c.last_seq FROM completed c
+             JOIN turns t ON t.seq=c.first_seq ORDER BY c.last_seq DESC",
+        )?;
+        Ok(stmt
+            .query_map([workspace, principal, channel.name()], |row| {
+                let input: String = row.get(1)?;
+                Ok(crate::SessionSummary {
+                    name: row.get(0)?,
+                    title: input
+                        .trim()
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(96)
+                        .collect(),
+                    turn_count: row.get(2)?,
+                    last_sequence: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 impl ConversationStore for SqliteStore {
     fn enqueue(
         &mut self,

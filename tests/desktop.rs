@@ -252,6 +252,12 @@ fn model_validation_precedes_dispatch_and_failed_readback_preserves_output() {
     );
     fs::write(p.join("wrong-selection"), "1").unwrap();
     let second = run("2", "high").unwrap();
+    assert_eq!(u.cached_write_tokens, None);
+    let (scope, resumed) = second.usage.unwrap();
+    assert_eq!(scope, turnforge::UsageScope::Session);
+    assert_eq!(resumed.total_tokens, Some(500));
+    assert_eq!(resumed.context_used, Some(25));
+    assert_eq!(resumed.cached_write_tokens, None);
     assert!(second.verification_failed);
     assert_eq!(second.output, "inspect");
     let replay = run("2", "high").unwrap();

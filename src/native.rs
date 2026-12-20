@@ -487,7 +487,12 @@ impl ports::Runtime for Engine {
         if let Some(claimed) = &self.claim {
             claimed(&claim.input);
         }
-        self.open(claim.resume.as_deref())
+        let session = self.open(claim.resume.as_deref());
+        #[cfg(feature = "chord")]
+        if session.is_err() {
+            self.shared.progress.open_failed();
+        }
+        session
     }
     fn open(&self, resume: Option<&str>) -> Result<Self::Session, Error> {
         self.check_cancelled()?;

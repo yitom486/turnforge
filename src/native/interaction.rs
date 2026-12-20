@@ -39,7 +39,25 @@ impl Agent {
     /// Explicitly replaces ACP review/form callbacks and Codex question/form
     /// callbacks. Keep the sink nonblocking. Existing automatic permission rules
     /// and the Codex sandbox and approval policy are unchanged.
-    pub fn with_interactions(mut self, send: impl Fn(Interaction) + Send + Sync + 'static) -> Self {
+    pub fn with_interactions(self, send: impl Fn(Interaction) + Send + Sync + 'static) -> Self {
+        self.route_interactions(send, false)
+    }
+
+    /// Like with_interactions, also replacing the Codex command/file reviewer.
+    /// This never changes the configured approval policy or sandbox. Only an
+    /// explicit one-shot decision for a fully displayed request can be accepted.
+    pub fn with_reviewed_interactions(
+        self,
+        send: impl Fn(Interaction) + Send + Sync + 'static,
+    ) -> Self {
+        self.route_interactions(send, true)
+    }
+
+    fn route_interactions(
+        mut self,
+        send: impl Fn(Interaction) + Send + Sync + 'static,
+        review_codex: bool,
+    ) -> Self {
         #[cfg(feature = "chord")]
         let progress = self.progress.clone();
         let sink: Sink = Arc::new(move |card| {
@@ -55,7 +73,15 @@ impl Agent {
                 a.options = acp(a.options, sink);
                 Launch::Acp(a)
             }
-            Launch::Codex(c) => Launch::Codex(Box::new(codex_inputs(*c, sink))),
+            Launch::Codex(c) => {
+                let config = codex_inputs(*c, sink.clone());
+                let config = if review_codex {
+                    config.with_reviewer(move |r| codex_review(sink.clone(), r))
+                } else {
+                    config
+                };
+                Launch::Codex(Box::new(config))
+            }
         };
         self
     }
@@ -101,6 +127,62 @@ async fn form(
     let (tx, rx) = oneshot::channel();
     let _waiting = sink(make(Box::new(req), tx));
     rx.await.unwrap_or(codex::FormAnswer::Cancel)
+}
+
+async fn codex_review(sink: Sink, r: codex::Approval) -> bool {
+    let title = match r.method.as_str() {
+        "item/commandExecution/requestApproval" => "commandExecution",
+        "item/fileChange/requestApproval" => "fileChange",
+        _ => return false,
+    };
+    let details = serde_json::to_string_pretty(&r.params)
+        .ok()
+        .filter(|s| s.len() <= 16 * 1024);
+    let decisions = &r.params["availableDecisions"];
+    let can_allow = details.is_some()
+        && (decisions.is_null()
+            || decisions
+                .as_array()
+                .is_some_and(|a| a.iter().any(|d| d == "accept")));
+    let (tx, rx) = oneshot::channel();
+    let _waiting = sink(Interaction::Approval {
+        title: title.into(),
+        details,
+        can_allow,
+        can_reject: true,
+        reply: tx,
+    });
+    matches!(rx.await, Ok(Decision::AllowOnce)) && can_allow
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn codex_review_limits_even_an_overeager_handler_to_available_one_shot_actions() {
+    let sink: Sink = Arc::new(|card| {
+        let Interaction::Approval { reply, .. } = card else {
+            panic!()
+        };
+        let _ = reply.send(Decision::AllowOnce);
+        None
+    });
+    for (params, allowed) in [
+        (
+            serde_json::json!({"availableDecisions":["accept","decline"]}),
+            true,
+        ),
+        (
+            serde_json::json!({"availableDecisions":["acceptForSession","decline"]}),
+            false,
+        ),
+        (serde_json::json!({"availableDecisions":[]}), false),
+        (serde_json::json!({"reason":"a".repeat(16 * 1024)}), false),
+    ] {
+        let r = codex::Approval {
+            method: "item/fileChange/requestApproval".into(),
+            params,
+        };
+        assert_eq!(codex_review(sink.clone(), r).await, allowed);
+    }
 }
 
 async fn review(sink: Sink, r: stdio::Review) -> Option<String> {

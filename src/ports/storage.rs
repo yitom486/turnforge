@@ -63,6 +63,16 @@ pub trait ExecutionStore {
     }
 }
 
+/// Optional read model for listing sessions without decoding turn bodies.
+pub trait SessionSummaryStore {
+    fn summaries(
+        &self,
+        workspace: &str,
+        principal: &str,
+        channel: Channel,
+    ) -> Result<Vec<crate::SessionSummary>>;
+}
+
 /// Queue and history share the execution ledger. Requests are unique per key, including
 /// terminal receipts. A direct call must never skip an earlier queued request.
 pub trait ConversationStore {
