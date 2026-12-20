@@ -1,10 +1,11 @@
+#![cfg(feature = "native")]
 #![cfg(feature = "sqlite")]
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use turnforge_native::{
+use turnforge::{
     Channel, Harness, Key, State, UsageScope,
     native::{ClientError, Error},
     runtime::*,
@@ -89,10 +90,7 @@ async fn concurrent_ledger_turns_settle_separately_and_replay_is_silent() {
         assert!(matches!(result, Err(Error::Client(ClientError::Cancelled))));
         assert_eq!(ledger.status(&b, "same").unwrap(), Some(State::Cancelled));
         #[cfg(feature = "chord")]
-        assert_eq!(
-            observer.snapshot(),
-            turnforge_native::native::Phase::Cancelled
-        );
+        assert_eq!(observer.snapshot(), turnforge::native::Phase::Cancelled);
         g.release(&second.snapshot().session_id).await.unwrap();
         assert_eq!(
             g.actions(&first.snapshot().session_id).unwrap().state,
@@ -111,10 +109,7 @@ async fn concurrent_ledger_turns_settle_separately_and_replay_is_silent() {
         .turn_evidence(&a, "account/codex", "same")
         .unwrap()
         .unwrap();
-    assert_eq!(
-        observation.outcome,
-        turnforge_native::TurnOutcome::Completed
-    );
+    assert_eq!(observation.outcome, turnforge::TurnOutcome::Completed);
     assert!(observation.accepted && observation.running && !observation.queued);
     assert_eq!(
         ledger
@@ -122,7 +117,7 @@ async fn concurrent_ledger_turns_settle_separately_and_replay_is_silent() {
             .unwrap()
             .unwrap()
             .outcome,
-        turnforge_native::TurnOutcome::Cancelled
+        turnforge::TurnOutcome::Cancelled
     );
     let n = seen.lock().unwrap().len();
     assert!(
@@ -255,10 +250,7 @@ async fn dropped_openings_release_and_lost_writes_stay_pending() {
     let (h, run) = live(submission);
     drop(run);
     #[cfg(feature = "chord")]
-    assert_eq!(
-        observer.snapshot(),
-        turnforge_native::native::Phase::CheckReceipt
-    );
+    assert_eq!(observer.snapshot(), turnforge::native::Phase::CheckReceipt);
     assert_eq!(h.snapshot().outcome, Outcome::NotSent);
     assert_eq!(ledger.status(&k, "first").unwrap(), None);
     g.release(&h.snapshot().session_id).await.unwrap();
@@ -272,7 +264,7 @@ async fn dropped_openings_release_and_lost_writes_stay_pending() {
             .unwrap()
             .unwrap()
             .outcome,
-        turnforge_native::TurnOutcome::Unknown
+        turnforge::TurnOutcome::Unknown
     );
     assert_eq!(ledger.status(&k, "lost").unwrap(), Some(State::Sent));
     #[cfg(feature = "native-events")]
@@ -283,7 +275,7 @@ async fn dropped_openings_release_and_lost_writes_stay_pending() {
     for request in ["lost", "new"] {
         assert!(matches!(
             g.start(&k, request, "exit", &[]).await,
-            Err(Error::Ledger(turnforge_native::Error::Pending))
+            Err(Error::Ledger(turnforge::Error::Pending))
         ));
     }
     let lost = h.snapshot().session_id;
@@ -292,7 +284,7 @@ async fn dropped_openings_release_and_lost_writes_stay_pending() {
     assert_eq!(g.actions(&lost).unwrap().state, SessionState::Missing);
     assert!(matches!(
         g.start(&k, "after-release", "next", &[]).await,
-        Err(Error::Ledger(turnforge_native::Error::Pending))
+        Err(Error::Ledger(turnforge::Error::Pending))
     ));
     let _ = g.disconnect().await;
 }
@@ -350,7 +342,7 @@ async fn acp_usage_and_strict_load_preserve_the_account_boundary() {
     let foreign = Key::new(cwd.to_str().unwrap(), "other", Channel::Topic, "chat");
     assert!(matches!(
         g.start(&foreign, "1", "hi", &[]).await,
-        Err(Error::Ledger(turnforge_native::Error::RuntimeMismatch))
+        Err(Error::Ledger(turnforge::Error::RuntimeMismatch))
     ));
     g.disconnect().await.unwrap();
     let mut wrong = open(Restore::Resume);
@@ -407,8 +399,8 @@ async fn native_media_rejection_precedes_dispatch_and_valid_text_remains_replaya
             |_| {},
         )
         .unwrap();
-        let wav = turnforge_native::Attachment::audio("audio/wav", b"RIFF\x04\0\0\0WAVE".to_vec())
-            .unwrap();
+        let wav =
+            turnforge::Attachment::audio("audio/wav", b"RIFF\x04\0\0\0WAVE".to_vec()).unwrap();
         assert!(matches!(
             g.start(&k, "audio", "listen", &[wav]).await,
             Err(Error::Client(ClientError::UnsupportedBlock("audio")))
@@ -431,7 +423,7 @@ async fn native_media_rejection_precedes_dispatch_and_valid_text_remains_replaya
 #[tokio::test]
 #[ignore = "requires codex-test-server"]
 async fn observed_group_preserves_replay_and_ambiguous_delivery() {
-    use turnforge_native::{chord::Error as ChordError, native::Phase};
+    use turnforge::{chord::Error as ChordError, native::Phase};
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     fs::write(cwd.join("mode"), "group").unwrap();
@@ -468,7 +460,7 @@ async fn observed_group_preserves_replay_and_ambiguous_delivery() {
     assert_eq!(missing.changed().await, Err(ChordError::Closed));
     assert_eq!(
         jobs.turn_evidence(&k, "b").unwrap().unwrap().outcome,
-        turnforge_native::TurnOutcome::Unknown
+        turnforge::TurnOutcome::Unknown
     );
     assert_eq!(view.snapshot(), Phase::Completed);
     let _ = jobs.disconnect().await;
@@ -622,7 +614,7 @@ async fn group_shutdown_signals_once_and_settles_each_receipt_independently() {
         assert_eq!(ledger.status(k, "same").unwrap(), Some(State::Cancelled));
         assert_eq!(
             jobs.turn_evidence(k, "same").unwrap().unwrap().outcome,
-            turnforge_native::TurnOutcome::Cancelled
+            turnforge::TurnOutcome::Cancelled
         );
     }
     assert!(jobs.active_turns().is_empty());
@@ -662,13 +654,13 @@ async fn explicit_head_shares_fifo_claims_and_blocks_resends_after_loss() {
     assert!(!cwd.join("log").exists());
     assert!(matches!(
         jobs.start(&k, "other", "skip", &[]).await,
-        Err(Error::Ledger(turnforge_native::Error::Pending))
+        Err(Error::Ledger(turnforge::Error::Pending))
     ));
     let (h, unsent) = live(jobs.start_next(&k, "a").await.unwrap());
     assert_eq!(ledger.status(&k, "a").unwrap(), Some(State::Opening));
     assert!(matches!(
         ledger.claim_next(&k, "profile"),
-        Err(turnforge_native::Error::Pending)
+        Err(turnforge::Error::Pending)
     ));
     drop(unsent);
     assert_eq!(ledger.status(&k, "a").unwrap(), Some(State::Queued));
@@ -685,7 +677,7 @@ async fn explicit_head_shares_fifo_claims_and_blocks_resends_after_loss() {
     assert_eq!(ledger.status(&k, "b").unwrap(), Some(State::Sent));
     assert!(matches!(
         jobs.start_next(&k, "c").await,
-        Err(Error::Ledger(turnforge_native::Error::Pending))
+        Err(Error::Ledger(turnforge::Error::Pending))
     ));
     assert_eq!(ledger.status(&k, "c").unwrap(), Some(State::Queued));
     assert_eq!(
@@ -707,8 +699,7 @@ async fn queued_media_preflight_and_failed_settings_keep_the_original_head() {
     let db = cwd.join("db");
     let mut ledger = Harness::open(&db).unwrap();
     let k = key(cwd, "media");
-    let wav =
-        turnforge_native::Attachment::audio("audio/wav", b"RIFF\x04\0\0\0WAVE".to_vec()).unwrap();
+    let wav = turnforge::Attachment::audio("audio/wav", b"RIFF\x04\0\0\0WAVE".to_vec()).unwrap();
     ledger
         .enqueue_with_images(&k, "pi", "media", "listen", std::slice::from_ref(&wav))
         .unwrap();
@@ -792,7 +783,7 @@ async fn restart_checks_only_the_bound_turn_without_closing_or_resending_it() {
     assert!(wrong.pending_turns(Channel::Topic).unwrap().is_empty());
     assert!(matches!(
         wrong.inspect_pending(&k, "lost").await,
-        Err(Error::Ledger(turnforge_native::Error::RuntimeMismatch))
+        Err(Error::Ledger(turnforge::Error::RuntimeMismatch))
     ));
     wrong.disconnect().await.unwrap();
     let mut restored = open("profile");
@@ -805,7 +796,7 @@ async fn restart_checks_only_the_bound_turn_without_closing_or_resending_it() {
             .turn_evidence(interrupted, "lost")
             .unwrap()
             .expect("dropped active turn must retain observed progress");
-        assert_eq!(saved.outcome, turnforge_native::TurnOutcome::Unknown);
+        assert_eq!(saved.outcome, turnforge::TurnOutcome::Unknown);
         assert!(saved.running);
     }
     assert!(
@@ -829,7 +820,7 @@ async fn restart_checks_only_the_bound_turn_without_closing_or_resending_it() {
     assert!(ledger.history(&k).unwrap().is_empty());
     assert!(matches!(
         restored.start(&k, "new", "retry", &[]).await,
-        Err(Error::Ledger(turnforge_native::Error::Pending))
+        Err(Error::Ledger(turnforge::Error::Pending))
     ));
     restored.disconnect().await.unwrap();
     let log = fs::read_to_string(cwd.join("log")).unwrap();
@@ -843,7 +834,7 @@ async fn restart_checks_only_the_bound_turn_without_closing_or_resending_it() {
 #[tokio::test]
 #[ignore = "requires codex-test-server"]
 async fn desktop_media_replays_across_connection_modes_without_storing_input_bytes() {
-    use turnforge_native::{
+    use turnforge::{
         Attachment,
         native::{Agent, Scope, Stop, Submission as Input, codex},
     };
@@ -899,7 +890,7 @@ async fn desktop_media_replays_across_connection_modes_without_storing_input_byt
     assert_eq!(replay.output, output);
     assert!(matches!(
         jobs.start_submission(&k, "a", input(&[1])).await,
-        Err(Error::Ledger(turnforge_native::Error::Conflict))
+        Err(Error::Ledger(turnforge::Error::Conflict))
     ));
     jobs.disconnect().await.unwrap();
     assert_eq!(
@@ -955,11 +946,7 @@ async fn abandoned_preflight_releases_only_the_new_unbound_route() {
 }
 
 // Use a new harness per group, including when two routes share one test peer.
-fn jobs<'a>(
-    name: &str,
-    bin: &'a Path,
-    cwd: &Path,
-) -> TrackedGroup<'a, turnforge_native::SqliteStore> {
+fn jobs<'a>(name: &str, bin: &'a Path, cwd: &Path) -> TrackedGroup<'a, turnforge::SqliteStore> {
     let group = Launch::new(lookup(name).unwrap(), bin)
         .sessions(cwd)
         .unwrap();
@@ -977,7 +964,7 @@ fn jobs<'a>(
 #[tokio::test]
 #[ignore = "requires codex-test-server"]
 async fn parallel_codex_reviews_and_children_follow_the_owning_route() {
-    use turnforge_native::native::{Decision, Interaction};
+    use turnforge::native::{Decision, Interaction};
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     fs::write(cwd.join("mode"), "group").unwrap();
@@ -1072,7 +1059,7 @@ async fn parallel_codex_reviews_and_children_follow_the_owning_route() {
 #[tokio::test]
 #[ignore = "requires runtime-test-agent"]
 async fn withdrawn_claude_approval_cannot_answer_the_next_request() {
-    use turnforge_native::native::{Decision, Interaction, Stop};
+    use turnforge::native::{Decision, Interaction, Stop};
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     let k = key(cwd, "chat");
@@ -1112,7 +1099,7 @@ async fn withdrawn_claude_approval_cannot_answer_the_next_request() {
 #[tokio::test]
 #[ignore = "requires runtime-test-agent"]
 async fn queued_native_turns_keep_usage_and_normalized_stop_without_redelivery() {
-    use turnforge_native::native::Stop;
+    use turnforge::native::Stop;
     for name in ["claude", "pi"] {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
@@ -1135,7 +1122,7 @@ async fn queued_native_turns_keep_usage_and_normalized_stop_without_redelivery()
         );
         assert_eq!(
             group.turn_evidence(&k, "first").unwrap().unwrap().outcome,
-            turnforge_native::TurnOutcome::Completed
+            turnforge::TurnOutcome::Completed
         );
         group.disconnect().await.unwrap();
         let mut reopened = jobs(name, &bin, cwd);
@@ -1154,7 +1141,7 @@ async fn queued_native_turns_keep_usage_and_normalized_stop_without_redelivery()
 #[tokio::test]
 #[ignore = "requires runtime-test-agent"]
 async fn claude_tasks_and_interrupt_evidence_are_independent_across_routes() {
-    use turnforge_native::TurnOutcome;
+    use turnforge::TurnOutcome;
     for (reason, outcome, state) in [
         ("aborted_tools", TurnOutcome::Cancelled, State::Cancelled),
         ("missing-ack", TurnOutcome::CancelUnconfirmed, State::Sent),
@@ -1219,7 +1206,7 @@ async fn claude_tasks_and_interrupt_evidence_are_independent_across_routes() {
             assert_eq!(pending[0].evidence.unwrap().outcome, outcome);
             assert!(matches!(
                 group.start(&k, "next", "never", &[]).await,
-                Err(Error::Ledger(turnforge_native::Error::Pending))
+                Err(Error::Ledger(turnforge::Error::Pending))
             ));
         }
         group.release(&id).await.unwrap();
@@ -1231,7 +1218,7 @@ async fn claude_tasks_and_interrupt_evidence_are_independent_across_routes() {
 #[tokio::test]
 #[ignore = "requires runtime-test-agent"]
 async fn cancelling_a_visible_review_dismisses_the_reply_channel() {
-    use turnforge_native::native::{Decision, Interaction};
+    use turnforge::native::{Decision, Interaction};
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     fs::write(cwd.join("terminal-reason"), "aborted_tools").unwrap();
@@ -1253,7 +1240,7 @@ async fn cancelling_a_visible_review_dismisses_the_reply_channel() {
         .await
         .unwrap();
     #[cfg(feature = "chord")]
-    use turnforge_native::native::Phase;
+    use turnforge::native::Phase;
     #[cfg(feature = "chord")]
     let (submission, first) = submission.observed();
     #[cfg(feature = "chord")]
@@ -1289,7 +1276,7 @@ async fn cancelling_a_visible_review_dismisses_the_reply_channel() {
 #[tokio::test]
 #[ignore = "requires codex-test-server"]
 async fn codex_questions_and_forms_share_only_the_correct_route() {
-    use turnforge_native::native::{Interaction, codex};
+    use turnforge::native::{Interaction, codex};
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     fs::write(cwd.join("mode"), "plan").unwrap();
@@ -1338,7 +1325,7 @@ async fn codex_questions_and_forms_share_only_the_correct_route() {
         assert!(run.into_boxed().await.unwrap().output.contains(expected));
         #[cfg(feature = "chord")]
         {
-            use turnforge_native::native::Phase;
+            use turnforge::native::Phase;
             assert!(
                 std::iter::from_fn(|| changes.try_recv().ok()).any(|p| p == Phase::WaitingForInput)
             );
@@ -1351,7 +1338,7 @@ async fn codex_questions_and_forms_share_only_the_correct_route() {
 #[tokio::test]
 #[ignore = "requires runtime-test-agent"]
 async fn refusal_and_no_text_are_distinct_terminal_receipts() {
-    use turnforge_native::native::Stop;
+    use turnforge::native::Stop;
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     fs::write(cwd.join("allow-compact"), "").unwrap();
@@ -1376,7 +1363,7 @@ async fn refusal_and_no_text_are_distinct_terminal_receipts() {
 #[tokio::test]
 #[ignore = "requires runtime-test-agent and codex-test-server"]
 async fn private_file_snapshots_are_opt_in_and_excluded_from_receipts() {
-    use turnforge_native::native::{ToolEvent, codex, stdio};
+    use turnforge::native::{ToolEvent, codex, stdio};
     for name in ["opencode", "codex"] {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path();
@@ -1484,10 +1471,7 @@ async fn tool_metrics_are_per_turn_and_replays_have_no_new_samples() {
             let (submission, phases) = submission.observed();
             let (_, run) = live(submission);
             run.await.unwrap();
-            assert_eq!(
-                phases.snapshot(),
-                turnforge_native::native::Phase::Completed
-            );
+            assert_eq!(phases.snapshot(), turnforge::native::Phase::Completed);
             let sample = view.snapshot();
             assert_eq!(sample, second.snapshot());
             assert!(!format!("{sample:?}").contains("secret"));

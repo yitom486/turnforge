@@ -1,6 +1,6 @@
 # TurnForge 能力验证
 
-[ForgeDesk 离线验证](forgedesk/README.md)在临时副本里使用本地 TurnForge、桌面端原生 acp-client 和两个协议测试程序，不改动桌面项目。
+[ForgeDesk 离线验证](forgedesk/README.md)在临时副本里使用启用 native 的 TurnForge 根包和两个协议测试程序，不改动桌面项目。
 
 [四项能力组合验证](durable/effects/tests/composition.rs)使用固定脚本和本地测试工具。运行 `cargo test --locked --manifest-path validation/durable/effects/Cargo.toml --features composition`。验证 Chord、QuickJS、工具与 agent-effects 回调的追踪关系，核对重复调用只写入一次、参数冲突被拒绝、撤销授权后无法读取已缓存的回执。示例中的稳定调用 ID 仅对应一个经宿主批准的写入，不可复用于其他操作。
 

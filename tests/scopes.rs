@@ -1,4 +1,5 @@
-use turnforge_native::{
+#![cfg(feature = "native")]
+use turnforge::{
     UsageScope,
     native::codex::Tokens,
     runtime::{Usage, UsageSnapshot},

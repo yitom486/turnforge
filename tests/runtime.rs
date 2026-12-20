@@ -1,9 +1,10 @@
+#![cfg(feature = "native")]
 use std::{
     fs,
     path::{Path, PathBuf},
     time::Duration,
 };
-use turnforge_native::{
+use turnforge::{
     native::{Agent, ClientError, Scope},
     runtime::*,
 };
@@ -83,7 +84,7 @@ fn peer(name: &str) -> PathBuf {
 #[cfg(feature = "sqlite")]
 #[ignore = "requires runtime-test-agent"]
 fn catalog_dialect_is_preserved_through_durable_dispatch_and_replay() {
-    use turnforge_native::{
+    use turnforge::{
         Channel, Harness, Key,
         native::{Stop, Submission},
     };
@@ -337,8 +338,7 @@ async fn probe_reuses_handshake_without_claiming_a_live_session() {
         Default::default(),
     )
     .unwrap();
-    let turnforge_native::native::Probe::Acp(response) = agent.probe(dir.path()).await.unwrap()
-    else {
+    let turnforge::native::Probe::Acp(response) = agent.probe(dir.path()).await.unwrap() else {
         panic!("expected ACP handshake")
     };
     let caps = recipe

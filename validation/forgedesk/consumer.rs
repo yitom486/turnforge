@@ -1,4 +1,4 @@
-//! A standalone desktop consumer with just the TurnForge native package.
+//! A standalone desktop consumer with only turnforge with native and chord.
 use std::{fs, path::PathBuf};
 use turnforge::{
     Channel, Harness, Key,

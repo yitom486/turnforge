@@ -144,7 +144,7 @@ impl RouteControls<'_, '_> {
 }
 
 #[cfg(feature = "codex-reconcile")]
-type Checkpoint<S> = fn(&mut Harness<S>, &Ticket, &str) -> turnforge::Result<()>;
+type Checkpoint<S> = fn(&mut Harness<S>, &Ticket, &str) -> crate::Result<()>;
 
 struct LiveStream {
     meter: crate::native::metrics::Meter,
@@ -358,7 +358,7 @@ impl<'a, S: ExecutionStore + 'static> TrackedGroup<'a, S> {
             return Err(ClientError::RelativeDirectory.into());
         }
         if self.group.workspace().as_os_str() != cwd.as_os_str() || self.principal != principal {
-            return Err(turnforge::Error::RuntimeMismatch.into());
+            return Err(crate::Error::RuntimeMismatch.into());
         }
         Ok(())
     }
@@ -495,7 +495,7 @@ impl<'a, S: ExecutionStore + 'static> TrackedGroup<'a, S> {
     /// on a restored session may remain in effect. Finish this future before shutdown.
     ///
     /// ```no_run
-    /// # use turnforge_native::{Key, native::Error, ports::ExecutionStore, tracked::{Submission, TrackedGroup}};
+    /// # use turnforge::{Key, native::Error, ports::ExecutionStore, tracked::{Submission, TrackedGroup}};
     /// # async fn submit<S: ExecutionStore + 'static>(jobs: &mut TrackedGroup<'_, S>, key: &Key, model: &str, effort: &str) -> Result<Submission, Error> {
     /// let submission = jobs.start_with_controls(key, "request-1", "Review", &[], async |mut route| {
     ///     route.select_model(model).await?;
@@ -863,7 +863,7 @@ impl<S: crate::ports::TurnCheckpointStore + 'static> TrackedGroup<'_, S> {
             .borrow()
             .pending_native_turn(key, &self.profile, request)?;
         if current.as_ref() != Some(&saved) {
-            return Err(turnforge::Error::Stale.into());
+            return Err(crate::Error::Stale.into());
         }
         Ok(record)
     }

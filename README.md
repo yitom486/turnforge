@@ -4,12 +4,14 @@ TurnForge 为上层应用提供可组合的 Rust 智能体运行能力。宿主�
 
 ## 使用 TurnForge
 
-Rust 核心包 0.1.5 发布后可通过 crates.io 接入。仅使用本地会话和工作流时，可以省略 `acp` 功能。
+Rust 应用只需声明 `turnforge`。原生 CLI 连接、目录和会话组由 `native` 启用，桌面多窗口订阅再启用 `chord`。相邻工作区联调可以直接指向仓库根目录。
 
 ```toml
 [dependencies]
-turnforge = { version = "0.1.5", features = ["acp"] }
+turnforge = { path = "../turnforge", features = ["native", "chord"] }
 ```
+
+发布 0.1.5 后将 `path = "../turnforge"` 换成 `version = "0.1.5"`。应用无需直接依赖 acp-client 或 ACP SDK。`turnforge::native` 提供独立轮次与引擎扩展，`turnforge::runtime` 提供目录和会话组，`turnforge::tracked` 将长连接接入 Durable 与 Telemetry。
 
 需要保留旧版接口的项目可以继续固定 Git 标签。
 
@@ -22,12 +24,14 @@ turnforge = { git = "https://github.com/yitom486/turnforge.git", tag = "v0.1.4",
 
 ### 当前源码的按需接入
 
-桌面应用通过 [turnforge-native](bindings/native/README.md) 复用核心库、旧 SQLite 回执及本机 CLI。ForgeDesk 使用[统一运行时本地预览](bindings/native/preview/README.md)接入目录、方言和会话组。可在[固定提交预演](validation/forgedesk/README.md#验证固定提交的候选包)中验证同一份运行时代码与旧库的兼容性。
+[原生接入](bindings/native/README.md)与[长连接](bindings/native/preview/README.md)共用根包的执行存储。已有应用可参照 [ForgeDesk 迁移验证](validation/forgedesk/README.md)切换依赖并复用 SQLite 回执。`native` 复用用户安装的 CLI，`acp-runtime` 和 `acp` 保留原有 AgentPools 桥接语义。
 
 下表针对本地源码。上面的发布标签仍沿用原有的 `acp` 入口。只使用轻量功能时，在依赖上设置 `default-features = false`，并检查同一程序中其他依赖是否又启用了 `sqlite`。
 
 | 宿主需要 | Cargo 功能 | 使用方式 | 启用内置 SQLite |
 | --- | --- | --- | --- |
+| 原生 CLI、目录、会话组 | `native` | `native::Agent`、`runtime::discover`、`tracked::TrackedGroup` | 否 |
+| 可选原生扩展 | `codex-reconcile`、`runtime-events`、`runtime-mcp`、`native-events` | 分别启用核对、任务事件、原生 MCP、受信任宿主事件。均隐含 `native` | 否 |
 | 自有运行时和执行存储 | 不开启额外功能 | `Harness::with_store`、`Runtime`、`Session` | 否 |
 | 已有 ACP 连接，只需校验和发送控制请求 | `session-controls` | `session_controls::plan` 或 `dispatch`，由宿主提供发送函数 | 否 |
 | 宿主只需执行单轮并保存会话引用 | `acp-runtime` | `acp::run_acp`，无需实现存储接口 | 否 |
@@ -229,7 +233,7 @@ assert_eq!(db.claim_next(&key, "local")?.unwrap().request, "r1");
 
 数据库首次打开时在事务内迁移到版本 9。升级保留版本 1 至 8 的会话、原生 ID、旧票据、回复、已有记忆、顺序任务和任务图。旧记录只统计能确认的发送，无法追溯升级前的重试次数。旧版程序无法读取升级后的数据库。队列和会话共用一份请求记录。
 
-[原生长连接预览](bindings/native/preview/README.md) 使用 `Harness::settle_turn` 写入回执与执行证据。SQLite 首次使用此接口时在原库中增加 `turn_execution` 表，沿用版本 9。它仅保存发送阶段、接受、排队、运行标志及结果，不复制消息正文。`Harness::turn_evidence` 按 Key、运行配置和请求 ID 查询，返回空值时仍需检查 `status` 和 `pending`。断线后不能根据证据缺失推断请求未发送。
+[原生长连接](bindings/native/preview/README.md) 使用 `Harness::settle_turn` 写入回执与执行证据。SQLite 首次使用此接口时在原库中增加 `turn_execution` 表，沿用版本 9。它仅保存发送阶段、接受、排队、运行标志及结果，不复制消息正文。`Harness::turn_evidence` 按 Key、运行配置和请求 ID 查询，返回空值时仍需检查 `status` 和 `pending`。断线后不能根据证据缺失推断请求未发送。
 
 `Harness::pending_turns(workspace, principal, channel, profile)` 只读查询当前范围内的未决轮次，返回绑定状态、已有执行证据和检查点标记。列表包含尚在运行的任务，不能直接作为重试清单。参见[查询待核对轮次](bindings/native/preview/README.md#查询待核对轮次)和[按需透传原生事件](bindings/native/preview/README.md#受信任宿主的原生事件)。
 
@@ -412,7 +416,7 @@ cargo build --locked --features mcp-stdio --bin turnforge-memory
 通过 AgentPools 使用 ACP 适配器时，只创建 `acp.turn`，避免重复计数。ACP 在收到带用量的引擎响应时，最多发出一次 `operation="usage"` 事件。仅记录已识别的非负数字，包括 `input_tokens`、`output_tokens`、`total_tokens`、`cached_read_tokens`、`cached_write_tokens`、`context_used`、`context_limit` 和 `cost_usd`。缺失值省略，显式的零保留。使用 AgentPools 选定的用量快照，不累加流式更新，不从上下文占用推算账单。重放已有回执时不重复上报。
 
 
-[原生 Rust 接入包](bindings/native/README.md#工具统计与用量)的独立轮次和长连接在执行返回时通过 `turnforge::runtime` 发出一次 `operation="tools"` 事件。`ToolStats` 只记录本轮工具数量、终态分布、可计时数量和本地累计耗时。`partial` 提示采集不完整。回放不重复上报。启用 `chord` 可在进程内按轮次订阅工具统计、上下文和用量。
+[原生 Rust 接口](bindings/native/README.md#工具统计与用量)的独立轮次和长连接在执行返回时通过 `turnforge::runtime` 发出一次 `operation="tools"` 事件。`ToolStats` 只记录本轮工具数量、终态分布、可计时数量和本地累计耗时。`partial` 提示采集不完整。回放不重复上报。启用 `chord` 可在进程内按轮次订阅工具统计、上下文和用量。
 
 工作流通过 `turnforge::workflow` 发出 `tracing` 事件。宿主应在启动并发任务之前初始化订阅器。范围涵盖创建、领取、发送、执行、完成、扩展、重试与核对。工作线程沿用调用方订阅器和父级 span，内部 ACP 调用也可关联。每个工作流有独立的随机 `trace_id`，跨重启保持稳定。库记录步骤位置、尝试序号、状态类别、耗时与退避时间，不记录输入、输出、票据、用户标识或错误原文。宿主回调自行输出的内容需自行脱敏。
 

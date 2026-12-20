@@ -1,3 +1,4 @@
+#![cfg(feature = "native")]
 #![cfg(feature = "sqlite")]
 use serde_json::{Value, json};
 use std::{
@@ -6,7 +7,7 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
-use turnforge_native::{
+use turnforge::{
     Channel, Harness, Key, State,
     native::{
         Agent, ClientError, Decision, Error, Interaction, Probe, Scope, Setting, Stop, Submission,
@@ -43,7 +44,7 @@ fn start(
     agent: Agent,
     id: &str,
     input: Submission,
-) -> (turnforge_native::native::Job, mpsc::Receiver<String>) {
+) -> (turnforge::native::Job, mpsc::Receiver<String>) {
     let db = dir.join("db");
     let (tx, rx) = mpsc::channel();
     let job = agent
@@ -244,7 +245,7 @@ fn model_validation_precedes_dispatch_and_failed_readback_preserves_output() {
     );
     let first = run("1", "high").unwrap();
     let (scope, u) = first.usage.unwrap();
-    assert_eq!(scope, turnforge_native::UsageScope::Turn);
+    assert_eq!(scope, turnforge::UsageScope::Turn);
     assert_eq!(
         (u.context_used, u.context_limit, u.total_tokens),
         (Some(25), Some(200), Some(500))
@@ -266,7 +267,7 @@ fn model_validation_precedes_dispatch_and_failed_readback_preserves_output() {
 }
 
 fn media(bytes: &[u8], audio: bool) -> Submission {
-    use turnforge_native::Attachment;
+    use turnforge::Attachment;
     let attachment = if audio {
         Attachment::audio("audio/wav", bytes.to_vec())
     } else {
@@ -305,7 +306,7 @@ fn acp_media_order_legacy_receipt_and_changed_snapshot() {
     assert_eq!(run(WAV).wait().unwrap().stop, Stop::Replay);
     assert!(matches!(
         run(&[WAV, b"more"].concat()).wait(),
-        Err(Error::Ledger(turnforge_native::Error::Conflict))
+        Err(Error::Ledger(turnforge::Error::Conflict))
     ));
     assert_eq!(
         fs::read_to_string(p.join("events"))
@@ -463,7 +464,7 @@ fn acp_controls_snapshot_and_tool_updates() {
     assert_eq!(events[1].state, Some(ToolState::Completed));
     assert!(!format!("{events:?}").contains("private"));
     let (scope, usage) = reply.usage.unwrap();
-    assert_eq!(scope, turnforge_native::UsageScope::Snapshot);
+    assert_eq!(scope, turnforge::UsageScope::Snapshot);
     assert_eq!(
         (usage.total_tokens, usage.context_limit),
         (Some(25), Some(128))
@@ -641,7 +642,7 @@ fn live_approval_cancellation_is_isolated_from_form_with_same_native_id() {
     };
     assert!(matches!(
         form.mode,
-        turnforge_native::native::ElicitationMode::Form(_)
+        turnforge::native::ElicitationMode::Form(_)
     ));
     job.cancel();
     runtime().block_on(async {
@@ -653,7 +654,7 @@ fn live_approval_cancellation_is_isolated_from_form_with_same_native_id() {
     #[cfg(feature = "chord")]
     assert_eq!(
         form_status.snapshot(),
-        turnforge_native::native::Phase::WaitingForInput
+        turnforge::native::Phase::WaitingForInput
     );
     assert!(matches!(
         job.wait(),
@@ -668,10 +669,7 @@ fn live_approval_cancellation_is_isolated_from_form_with_same_native_id() {
     );
     assert_eq!(form_job.wait().unwrap().output, "accept");
     #[cfg(feature = "chord")]
-    assert_eq!(
-        form_status.snapshot(),
-        turnforge_native::native::Phase::Completed
-    );
+    assert_eq!(form_status.snapshot(), turnforge::native::Phase::Completed);
 }
 
 #[test]
@@ -686,7 +684,7 @@ fn native_questions_and_two_form_protocols_stay_separate() {
         c.effort = Some("high".into());
         c.collaboration_mode = Some(codex::CollaborationMode::Plan);
         if prompt == "extended" {
-            use turnforge_native::native::mcp::{McpServer, McpServerStdio};
+            use turnforge::native::mcp::{McpServer, McpServerStdio};
             c.mcp_servers
                 .push(McpServer::Stdio(McpServerStdio::new("math", "fake")));
         }
@@ -754,7 +752,7 @@ fn queue_preview_only_receives_the_requested_head() {
 
 #[test]
 fn unrepresentable_input_is_rejected_before_process_start() {
-    use turnforge_native::Attachment;
+    use turnforge::Attachment;
     let tmp = tempfile::tempdir().unwrap();
     let p = tmp.path();
     let build = || {
@@ -799,7 +797,7 @@ fn unrepresentable_input_is_rejected_before_process_start() {
 #[test]
 #[ignore = "requires local ACP test agent"]
 fn read_only_windows_follow_approval_and_stop_even_with_retained_controls() {
-    use turnforge_native::{chord::Error as ChordError, native::Phase};
+    use turnforge::{chord::Error as ChordError, native::Phase};
     let dir = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();
     let agent = acp(dir.path(), "review-cancel").with_interactions(move |card| {
@@ -843,7 +841,7 @@ fn read_only_windows_follow_approval_and_stop_even_with_retained_controls() {
 #[test]
 #[ignore = "requires local Codex test server"]
 fn observers_retain_silent_replay_and_startup_error_after_completion() {
-    use turnforge_native::native::Phase;
+    use turnforge::native::Phase;
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();
     fs::write(p.join("mode"), "desk-read").unwrap();
@@ -860,7 +858,7 @@ fn observers_retain_silent_replay_and_startup_error_after_completion() {
     let observer = job.observer();
     assert!(matches!(
         job.wait(),
-        Err(Error::Ledger(turnforge_native::Error::Conflict))
+        Err(Error::Ledger(turnforge::Error::Conflict))
     ));
     assert_eq!(observer.snapshot(), Phase::CheckReceipt);
 }

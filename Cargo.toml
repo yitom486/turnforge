@@ -9,8 +9,16 @@ readme = "README.md"
 publish = ["crates-io"]
 include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE-MIT"]
 
+[package.metadata.docs.rs]
+features = ["native", "chord", "codex-reconcile", "runtime-events", "runtime-mcp", "native-events"]
+
 [features]
 default = ["sqlite"]
+native = ["dep:acp-client", "dep:agent-client-protocol", "dep:base64", "dep:serde_json", "dep:tokio", "tokio/time"]
+codex-reconcile = ["native"]
+runtime-events = ["native"]
+native-events = ["native"]
+runtime-mcp = ["native"]
 chord = ["dep:tokio"]
 durable-effects = ["dep:agent-effects"]
 code-mode = ["dep:rmcp-router", "dep:serde_json", "dep:tokio", "dep:tokio-util"]
@@ -24,10 +32,12 @@ acp-runtime = ["session-controls", "dep:base64", "dep:agentpools-acp-engine"]
 acp = ["acp-runtime", "sqlite"]
 
 [dependencies]
+acp-client = { version = "=0.1.0", git = "https://github.com/yitom486/acp-client-rs", rev = "b5877b3a0dc07bb3ae637662745937718fb5c947", default-features = false, features = ["runtimes"], optional = true }
+agent-client-protocol = { version = "=5.9.0", optional = true }
 agent-effects = { version = "=0.2.1", optional = true }
 rmcp-router = { version = "=0.13.0", default-features = false, features = ["codemode"], optional = true }
 tokio-util = { version = "0.7", optional = true }
-base64 = { version = "0.22.1", optional = true }
+base64 = { version = "0.23", optional = true }
 sha2 = "0.10.9"
 infer = { version = "0.19", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }

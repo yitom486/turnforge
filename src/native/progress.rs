@@ -1,7 +1,7 @@
 //! Private per-turn publisher. No commands, content, native IDs or approval handles.
 use super::{Error, Interaction, Reply, Stop};
+use crate::chord::{Observer, Publisher};
 use std::sync::{Arc, Mutex};
-use turnforge::chord::{Observer, Publisher};
 
 /// Display hints only. Executing does not prove receipt by the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +130,7 @@ impl Worker {
             Ok(_) => Phase::Completed,
             Err(
                 Error::Client(super::ClientError::Cancelled)
-                | Error::Ledger(turnforge::Error::Cancelled),
+                | Error::Ledger(crate::Error::Cancelled),
             ) => Phase::Cancelled,
             Err(_) => Phase::CheckReceipt,
         });

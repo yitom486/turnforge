@@ -11,8 +11,14 @@ pub mod durable;
 mod image;
 pub use image::{Attachment, Image, ImageRef, MAX_IMAGE_BYTES, MAX_IMAGES};
 pub mod memory;
+#[cfg(feature = "native")]
+pub mod native;
 mod policy;
 mod receipt;
+#[cfg(feature = "native")]
+pub mod runtime;
+#[cfg(feature = "native")]
+pub mod tracked;
 pub use receipt::{DispatchStage, NativeTurn, PendingTurn, TurnEvidence, TurnOutcome};
 pub mod ports;
 #[cfg(feature = "session-controls")]

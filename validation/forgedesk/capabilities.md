@@ -1,5 +1,7 @@
 # ForgeDesk 智能体运行层能力确认单
 
+> 本表保留最初评估时的版本、能力和计划。当前单包接口与验收进展见 [ForgeDesk 接入答复](p0.md)。
+
 **评估日期 2026-12-20 · 供 ForgeDesk、TurnForge 和 Rust acp-client 开发端共同核对**
 
 收到 ForgeDesk 具体调用反馈后，首批范围以 [P0 接入答复](p0.md) 为准。下文的能力矩阵与测试数字保留原快照口径。

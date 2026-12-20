@@ -2,77 +2,43 @@
 
 首批迁移范围与验证结果见 [TurnForge 对 ForgeDesk 的答复](p0.md)。完整需求对照见 [ForgeDesk 智能体运行层能力确认单](capabilities.md)，其中列出了当前接口、原生透传范围和迁移条件。
 
-## 从旧版 ForgeDesk 迁移到原生预览版
+## 验证单包迁移
 
-从 TurnForge 根目录运行。准备两份可信的 ForgeDesk 源码，均须包含 `src/acp_tests.rs`、`Cargo.toml` 和 `Cargo.lock`。旧版须直接使用 TurnForge `1051d50` 与 acp-client `29ad5a2`。新版使用相邻的 `../turnforge/bindings/native/preview`，启用 `chord`，并自带交互隔离测试。两版的工作区身份和 SQLite 格式应保持兼容。
+从 TurnForge 根目录运行，准备两份可信的 ForgeDesk 源码。旧版直接使用 TurnForge `1051d50` 与 acp-client `29ad5a2`。新版可使用原有本地预览路径或直接引用 TurnForge 根包。两份源码都要有 `src/acp_tests.rs`、`Cargo.toml` 和 `Cargo.lock`。新版应已有交互隔离回归测试。
 
-需要 Python 3.9+、Git、tar、Rust、桌面编译依赖、离线 Cargo 缓存和本地 acp-client 仓库中的目标提交。先在新版 ForgeDesk 下运行 `bash scripts/build-test-peer.sh` 准备锁定的模拟端。需要时用 `--peers DIR` 指定两个测试程序所在目录。若机器依赖本地链接目录，先按下文设置 `LIBRARY_PATH`。
+正式迁移只需保留如下运行时依赖。删除对 `turnforge-native` 的包别名，保留现有导入路径，重新生成并审阅宿主锁文件。数据库、原生会话 ID、账号、配置与队列身份不变。
 
-```sh
-python3 validation/forgedesk/migration.py --legacy-desk ../forge-desk-legacy ../forge-desk ../acp-client
-python3 validation/forgedesk/migration.py --legacy-desk ../forge-desk-legacy --preview-rev c4cfe96 ../forge-desk ../acp-client
+```toml
+[dependencies]
+turnforge = { path = "../turnforge", features = ["native", "chord"] }
 ```
 
-第一条使用桌面基线 `cae28e8`，第二条使用推荐候选 `c4cfe96`，预览包测试额外开启 `codex-reconcile`、`runtime-events`、`runtime-mcp` 和 `native-events`。指定 `d980a0a` 时开启前三项。指定 `6b809e9` 时仅额外开启前两项。还可指定 `647fc4c` 或 `edb3ee4`，仅额外开启 `codex-reconcile`。桌面应用仍按其自身清单选择功能。两次各自创建临时数据库。`--legacy-desk` 自动开启预览。对应的[验证脚本](migration.py)按下列顺序执行。
-
-1. 复制两套应用源码，从完整 Git 提交归档提取 acp-client。检查旧锁文件、实际依赖路径和新应用的直接依赖。即使使用别名，也不允许新版直接引用 acp-client 或 ACP SDK。
-2. `forge-desk-seed` 用旧依赖建库，`forge-desk-reopen` 使用新版应用重开同一文件。不同的测试二进制共用 Cargo 依赖缓存。两次使用相同的模拟端路径、工作区和会话标识。旧版追加[交互隔离](isolated_interactions.rs)和[数据库迁移](migration.rs)测试，新版只追加迁移测试。脚本检查关键测试名称及通过状态。
-3. 复核旧回执回放零发送、原生历史缺失零新建、队首顺序、附件快照、断线后零重试。新版还必须通过账号隔离、关窗清理和直接依赖检查。
-4. 使用所选提交构建运行时模拟端并运行预览包回归。模拟端按完整提交隔离在 `target/validation/runtime-peers/` 下，避免切换版本时误用同名旧程序。最后用[单依赖调用方](consumer.rs)读取临时库，核对两个观察者、旧会话、配置、工具统计、上下文、回放无新用量、审批和表单。所有数据库和源码写入均在临时副本中。
-
-## 验证固定提交的候选包
-
-准备含有 `c4cfe96a021d3ad5a9219d685331b5d7bde8b0dd` 的本地 acp-client Git 仓库。运行下面任一命令。第一条只生成本机候选包，输出目录须为新目录。第二条独立创建临时副本，按上文步骤执行完整桌面回归。
+先在新版 ForgeDesk 中运行 `bash scripts/build-test-peer.sh`。脚本需要 Python 3.9+、Git、Rust、桌面编译依赖和离线 Cargo 缓存。使用 `--peers DIR` 可指定桌面模拟端所在目录。先用 `cargo fetch --locked` 准备根包依赖。
 
 ```sh
-python3 validation/forgedesk/candidate.py target/validation/native-candidate
-python3 validation/forgedesk/migration.py --git-candidate --legacy-desk ../forge-desk-legacy ../forge-desk ../acp-client
+python3 validation/forgedesk/migration.py --legacy-desk ../forge-desk-legacy ../forge-desk
 ```
 
-[生成脚本](candidate.py) 复用预览清单的功能与依赖、标准入口 `src/lib.rs` 和共享测试。候选包直接使用本地 Git URL 和完整提交，acp-client 工作区的未提交修改不会进入构建。首次生成允许 Cargo 填充缓存，随后可用 `cargo test --frozen` 验证。候选包内保留本机核心库绝对路径，适合本机试用。不要提交生成的目录或将其中的本机路径写入正式清单。
+[迁移脚本](migration.py) 只修改临时副本。先核对旧版 Git 锁定来源，构建旧应用并写入测试数据库。在新版副本中切换至根包，核对实际依赖树，拒绝直接引用协议库或旧包。两次运行均使用受控模拟端。最后运行只依赖 TurnForge 的[独立应用](consumer.rs)，核对原生回放、用量、审批、表单和附件。`--preview` 与 `--git-candidate` 兼容旧命令，均验证当前根包。早期 `--preview-rev` 版本矩阵已由固定上游依赖取代。
 
-`--git-candidate` 在临时副本中把 ForgeDesk 引用从 `bindings/native/preview` 改到 `bindings/native`，保持应用实现与 Cargo 功能选择不变。Cargo 更新两份临时锁文件后，脚本检查是否只有一份 acp-client、完整提交是否匹配，以及除来源行外是否有任何变化。模拟端使用单独的源码归档和 Cargo 工作区。实际项目清单和用户数据库保持原样。
+## 验证离线归档
 
-正式切换需要先验证上游 Git 地址可拉取该提交，再用远端地址更新稳定清单和锁文件，复跑桌面重开及多平台验证。原有 `bindings/native` 在此之前继续锁定 `29ad5a2`。
-
-## 验证三个 crate 的接入
-
-`--crate-candidate` 在临时副本中模拟版本依赖，检查当前源码打包后能否被 ForgeDesk 使用。复用上面的桌面依赖和模拟端。需要支持多包打包的 Cargo，本次验证使用 Cargo 1.100.0。
+在上游还未上架时，使用含固定 Git 提交的本地 acp-client 仓库。额外需要 tar 和支持多包打包的 Cargo。
 
 ```sh
 python3 validation/forgedesk/migration.py --crate-candidate --legacy-desk ../forge-desk-legacy ../forge-desk ../acp-client
 ```
 
-1. [打包脚本](crates.py) 使用固定提交的 acp-client、当前核心库和统一运行时入口。它只在临时清单中启用注册表发布配置，排除协议示例和测试进程。`cargo package --workspace --offline` 同时打包三个 crate，并让 Cargo 验证解包后的构建。
-2. 检查 `turnforge-native` 的规范化依赖与两个上游版本一致，未残留 Git 地址或路径。临时应用只声明下方这一项运行时依赖。版本号仅用于预演，尚未在 crates.io 上发布。
+[归档脚本](crates.py) 创建临时工作区，用 Cargo 同时打包上游和根包，并验证 `native,chord` 构建。验证 TurnForge 归档中只有版本化的可选客户端依赖，且包含 MIT 许可。临时应用通过 `[patch.crates-io]` 使用解包目录。此过程不上传文件，无法证明公共注册表已可安装。
 
-```toml
-[dependencies]
-turnforge = { package = "turnforge-native", version = "=0.1.0", features = ["chord"] }
-```
+## 发布和兼容
 
-3. 在临时应用的 `.cargo/config.toml` 中通过 `[patch.crates-io]` 选择 Cargo 验证过的解包目录，并用 `cargo tree` 校验每个包的实际来源。旧版先建库，新版重开同一份数据库。独立单依赖应用再次检查回放、统计、配置和交互。产物位于 `target/validation/cargo-check/package`，仅供本机验证。
+[发布工作流](../../.github/workflows/cargo-release.yml) 只发布 `turnforge`。默认执行预演，上传需显式开启 `publish` 并选择匹配的 `vX.Y.Z` 标签。发布前应确认 crates.io 可以解析 acp-client 的精确版本。工作流先测试原生功能和独立功能，再执行 `cargo publish --dry-run --locked --features native,chord`，最后用干净应用验证安装。只有上传步骤读取令牌。
 
-### 发布与验收
-
-[Cargo release 工作流](../../.github/workflows/cargo-release.yml) 仅手动触发。默认只验证和预演。上传须显式开启 `publish`，使用下表中与版本对应的标签。只有上传步骤读取 `CARGO_REGISTRY_TOKEN`。Node、Python 和 acp-client 分别维护自己的发布流程。
-
-| 包 | 版本 | 上传标签 | 依赖条件 |
-| --- | --- | --- | --- |
-| turnforge | 0.1.5 | `v0.1.5` | 可独立验证和发布 |
-| turnforge-native | 0.1.0 | `turnforge-native-v0.1.0` | crates.io 可解析 turnforge 0.1.5 和 acp-client 0.1.0 |
-
-- 两个 TurnForge 包均使用 [MIT 许可](../../LICENSE-MIT)。`python3 validation/forgedesk/candidate.py --registry <新目录>` 生成与工作流一致的原生包。该目录只保留版本依赖，不能直接上传本地预览或兼容入口。
-- 如果 ForgeDesk 的锁文件仍固定本地核心包 0.1.4，迁移脚本只在重开数据库的临时副本中更新这一项。旧版建库使用原始锁文件。实际切换时需由 ForgeDesk 一并更新并提交应用锁文件。
-- `turnforge` 和 `acp-client` 可以分别发布。后者需要包含本次实测的 `runtimes` API。确认两个上游包可从注册表解析后，再发布 `turnforge-native`。预览清单保留本地路径与版本约束，参见 [Cargo 的多来源依赖](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#multiple-locations)。发布原生包时使用完整的 `src/lib.rs` 和配套模块，旧兼容入口和单独的预览目录都不能直接替代完整包。
-- 使用正式清单分别执行 [cargo publish --dry-run](https://doc.rust-lang.org/cargo/reference/publishing.html#before-publishing-a-new-crate)，核查实际打包文件和警告。正式发布后，用没有路径覆盖的干净项目从 crates.io 安装并复跑桌面验收。受控模拟端不验证用户实际 CLI 的安装、登录和模型权限。
-
-## 旧版直连兼容模式
-
-如需单独比较底层依赖，省略 `--legacy-desk` 并将第一个位置参数指向旧版。两阶段均使用旧应用，重开阶段替换底层依赖。默认候选为 `dc5bf21`，附加 `--preview` 时为 `cae28e8`。此模式不能验收新版桌面迁移。
+单独验证旧应用与新核心库的兼容性时可省略 `--legacy-desk`。此时保留旧应用的直接协议连接，只替换重开数据库时的核心库。
 
 ```sh
-python3 validation/forgedesk/migration.py --peers ../forge-desk/target/test-peer/bin ../forge-desk-legacy ../acp-client
+python3 validation/forgedesk/migration.py --peers ../forge-desk/target/test-peer/bin ../forge-desk-legacy
 ```
 
 ## 旧版遥测预演

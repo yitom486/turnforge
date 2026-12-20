@@ -9,7 +9,7 @@ pub enum Probe {
 }
 
 pub(super) struct AcpSetup {
-    pub route: crate::AcpRoute,
+    pub dialect: crate::runtime::Dialect,
     pub config: stdio::AcpAgentConfig,
     pub options: stdio::SessionOptions,
     pub settings: Vec<Setting>,

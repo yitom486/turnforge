@@ -1,7 +1,7 @@
 use super::*;
+use crate::{UsageScope, UsageSnapshot};
 use acp_client::adapters::events::{SessionEvent, Subscription};
 use std::path::Path;
-use turnforge::{UsageScope, UsageSnapshot};
 
 enum Connection {
     Codex(Box<codex::Conversation>, bool),
@@ -22,13 +22,16 @@ pub(super) async fn open(
     let connection = match launch {
         Launch::Acp(setup) => {
             let AcpSetup {
-                route,
+                dialect,
                 config,
                 options,
                 settings,
                 tools,
             } = *setup;
-            let mut chat = route.open(config, cwd, mode, options).await?;
+            let services = stdio::ClientServices::default().dialect(dialect);
+            let mut chat =
+                stdio::Connection::open_with_services(config, cwd, mode, options, None, services)
+                    .await?;
             let setup = chat
                 .run(async |c| {
                     for option in settings {

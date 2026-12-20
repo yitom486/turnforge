@@ -1,5 +1,5 @@
 use super::*;
-use turnforge_native::{
+use turnforge::{
     CancellationToken, TurnOutcome,
     native::mcp::{HttpHeader, McpServer, McpServerHttp, McpServerStdio},
     tracked::McpConfig,
@@ -263,7 +263,7 @@ async fn revocation_wakes_discovery_wait_and_cancels_only_live_work() {
         let db = Harness::open(cwd.join("db")).unwrap();
         let mut link = None;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let config = async |mut r: turnforge_native::tracked::RouteControls<'_, '_>| {
+        let config = async |mut r: turnforge::tracked::RouteControls<'_, '_>| {
             let monitor = r.monitor_mcp("math").await?;
             if !waiting {
                 link = Some(monitor.discovered_tools(&["add"])?);
@@ -326,7 +326,7 @@ async fn claude_scope_revocation_without_ack_keeps_the_turn_unresolved() {
     );
     assert!(matches!(
         jobs.start(&k, "next", "hi", &[]).await,
-        Err(Error::Ledger(turnforge_native::Error::Pending))
+        Err(Error::Ledger(turnforge::Error::Pending))
     ));
     jobs.disconnect().await.unwrap();
 }

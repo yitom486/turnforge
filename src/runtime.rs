@@ -31,7 +31,7 @@ impl Agent {
             &format!("builtin-acp:{}", recipe.id),
             recipe.acp_config(&program)?,
             options,
-            crate::AcpRoute(dialect),
+            dialect,
         )
     }
 }

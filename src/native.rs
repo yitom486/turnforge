@@ -8,6 +8,10 @@ pub(crate) mod metrics;
 pub use metrics::{MetricsObserver, ToolTiming, TurnMetrics};
 #[cfg(feature = "chord")]
 pub(crate) mod progress;
+use crate::{
+    Claim, Harness, Key, TraceContext,
+    ports::{self, ExecutionStore},
+};
 use acp_client::OpenMode;
 pub use acp_client::{
     Error as ClientError,
@@ -29,15 +33,11 @@ use std::{
     thread,
 };
 use tokio::sync::{oneshot, watch};
-use turnforge::{
-    Claim, Harness, Key, TraceContext,
-    ports::{self, ExecutionStore},
-};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Ledger(#[from] turnforge::Error),
+    Ledger(#[from] crate::Error),
     #[error(transparent)]
     Client(#[from] ClientError),
     #[error("queue head changed")]
@@ -125,7 +125,7 @@ impl Agent {
         engine: &str,
         config: stdio::AcpAgentConfig,
         options: stdio::SessionOptions,
-        route: crate::AcpRoute,
+        dialect: crate::runtime::Dialect,
     ) -> Result<Self, Error> {
         if config.arguments().iter().any(|arg| arg.contains('\0')) {
             return Err(ClientError::Configuration.into());
@@ -139,7 +139,7 @@ impl Agent {
             claim: None,
             context: None,
             launch: Launch::Acp(Box::new(AcpSetup {
-                route,
+                dialect,
                 config,
                 options,
                 settings: Vec::new(),
@@ -177,7 +177,7 @@ impl Agent {
     /// the worker. Keep the per-turn stream callback nonblocking. A replay is silent.
     pub fn start<S: ExecutionStore>(
         self,
-        store: impl FnOnce() -> turnforge::Result<Harness<S>> + Send + 'static,
+        store: impl FnOnce() -> crate::Result<Harness<S>> + Send + 'static,
         key: Key,
         request: String,
         submission: Submission,
@@ -307,7 +307,7 @@ pub enum Submission {
     /// One in-memory snapshot. Only its metadata is appended to the input receipt.
     Media {
         text: String,
-        attachment: turnforge::Attachment,
+        attachment: crate::Attachment,
     },
     /// Run only the expected request ID. Input comes exclusively from the store.
     QueueHead,
@@ -369,7 +369,7 @@ pub struct Reply {
     /// Confirmed by the opened Codex connection, absent on replay.
     pub model: Option<String>,
     /// Final-only information. Historical replays have no new usage.
-    pub usage: Option<(turnforge::UsageScope, turnforge::UsageSnapshot)>,
+    pub usage: Option<(crate::UsageScope, crate::UsageSnapshot)>,
     pub output: String,
     pub stop: Stop,
     pub verification_failed: bool,
@@ -448,7 +448,7 @@ struct Shared {
     last_context: Cell<Option<(u64, u64)>>,
     controls: Cell<Option<AcpControls>>,
     model: Cell<Option<String>>,
-    usage: Cell<Option<(turnforge::UsageScope, turnforge::UsageSnapshot)>>,
+    usage: Cell<Option<(crate::UsageScope, crate::UsageSnapshot)>>,
     note: fn(Stop) -> String,
     reason: Cell<Stop>,
     verification_failed: Cell<bool>,

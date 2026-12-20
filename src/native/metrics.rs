@@ -1,12 +1,12 @@
 //! Per-turn accounting. Correlation keys stay private and never enter Chord.
 use super::stdio::ToolCallStatus;
+#[cfg(feature = "chord")]
+use crate::chord::{Observer, Publisher};
+use crate::{ToolStats, UsageScope, UsageSnapshot};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
-#[cfg(feature = "chord")]
-use turnforge::chord::{Observer, Publisher};
-use turnforge::{ToolStats, UsageScope, UsageSnapshot};
 
 #[cfg(feature = "chord")]
 pub type MetricsObserver = Observer<TurnMetrics, ToolTiming>;

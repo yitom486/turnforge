@@ -1,12 +1,10 @@
-# 统一运行时本地预览
+# 统一运行时与长连接
 
-适用于 TurnForge、ForgeDesk、acp-client 三个仓库相邻检出的开发环境。此入口复用 [原生试用包](../README.md) 的执行代码，额外开启 acp-client 的 `runtimes`。桌面基线为 `cae28e8aa553a5f1d3c5b90a26e39b4db80f8911`，推荐候选为 `c4cfe96a021d3ad5a9219d685331b5d7bde8b0dd`。两者均通过[双版本迁移预演](../../../validation/forgedesk/README.md)。路径依赖随本地源码变化，Cargo.lock 无法锁定其提交。其他机器没有该版本时继续用原试用包。
-
-预览与本地 Git 候选包使用同一份 [Rust 入口](../src/lib.rs)。预览适合同时修改两仓代码。要排除相邻 acp-client 未提交变更的影响，可按[固定提交预演](../../../validation/forgedesk/README.md#验证固定提交的候选包)测试。ForgeDesk 目前使用以下依赖。
+[根包](../../../Cargo.toml) 的 `native` 功能包含目录、方言和原生会话组。`native::Agent` 和 `tracked::TrackedGroup` 使用同一套回执与计量类型。[接入说明](../README.md) 包含旧路径的迁移方法。
 
 ```toml
 [dependencies]
-turnforge = { package = "turnforge-native", path = "../turnforge/bindings/native/preview", features = ["chord"] }
+turnforge = { path = "../turnforge", features = ["native", "chord"] }
 ```
 
 ## 目录与投递
@@ -28,7 +26,7 @@ for (recipe, candidate) in discover() {
 | --- | --- | --- |
 | 新建内置 ACP 轮次 | `native::Agent::builtin_acp(account, id, program, options)` | 复用目录提供的参数与方言，沿用 `Agent::start`、Harness、SQLite 或宿主存储。 |
 | 自定义 ACP、原有桌面会话 | `Agent::acp`、`Agent::codex` | 保留原 Key、程序和参数。旧数据只有在核实身份后才使用 `Scope::LegacyForgeDesk`。 |
-| 长连接直接执行并保留回执 | [`tracked::TrackedGroup`](tests/tracked.rs) | 为新建的空组传入 Harness、独立配置身份、主体、恢复方式和更新回调。`start` 返回回放或单轮句柄及 future。需要执行队首时显式调用 `start_next`，桌面回执兼容入口为 `start_submission`。 |
+| 长连接直接执行并保留回执 | [`tracked::TrackedGroup`](../../../tests/tracked.rs) | 为新建的空组传入 Harness、独立配置身份、主体、恢复方式和更新回调。`start` 返回回放或单轮句柄及 future。需要执行队首时显式调用 `start_next`，桌面回执兼容入口为 `start_submission`。 |
 | 显式复用连接、观察原生能力 | `runtime::Launch::new(recipe, program).sessions(cwd)` | 直接透传 `SessionGroup`，宿主须驱动每个 future 并等待 `disconnect`。此路径没有自动写入 Harness 回执。 |
 
 同一目录条目的别名在新建内置 ACP 配置时归一化。内置方言与自定义标准 ACP 使用独立的运行配置标识，即使可执行文件和参数相同也不能自动接续。`claude-acp` 不会转换成原生 Claude。原生 Pi 和 Claude 可通过上游运行时透传，尚未接到 `Agent::start` 的可靠执行路径。
@@ -50,7 +48,7 @@ SQLite 首次结算时在版本 9 的库内增加 `turn_execution`，以原轮�
 
 自带存储可实现 `ExecutionStore::settle_turn` 和 `turn_evidence`。默认实现仅按原接口提交完整结果和确认取消，其他状态继续待核对，查询返回 `None`。直接使用 `SessionGroup` 时由调用方自行管理回执。
 
-`tracked::measurements` 将 `UsageSnapshot` 分为 `Turn`、`Session`、`Snapshot` 和 `LastCall`。只累加 `Turn`。上下文水位只取明确报告的值，最近一次调用与推理 Token 都不重复计入总量。最近一次调用的缓存写入为零时，上游解码无法区分缺失和真实零值，保留未知。非美元费用可从原始 `TurnReport` 中获取。[统计测试](tests/scopes.rs) 覆盖上述区间。
+`tracked::measurements` 将 `UsageSnapshot` 分为 `Turn`、`Session`、`Snapshot` 和 `LastCall`。只累加 `Turn`。上下文水位只取明确报告的值，最近一次调用与推理 Token 都不重复计入总量。最近一次调用的缓存写入为零时，上游解码无法区分缺失和真实零值，保留未知。非美元费用可从原始 `TurnReport` 中获取。[统计测试](../../../tests/scopes.rs) 覆盖上述区间。
 
 ## 查询待核对轮次
 
@@ -73,7 +71,7 @@ SQLite 首次结算时在版本 9 的库内增加 `turn_execution`，以原轮�
 
 ## Codex 中断后只读核对
 
-预览包显式开启 `codex-reconcile`，使用 acp-client `647fc4c`、`edb3ee4`、`6b809e9`、`d980a0a` 或 `c4cfe96`。旧基线 `cae28e8` 不提供 `saved_turn`，请保持此功能关闭。独立轮次 `Agent::start` 不采集这项关联信息。
+显式开启 `codex-reconcile`。独立轮次 `Agent::start` 不采集这项关联信息。
 
 ```rust
 // 在发送前为可信的 Codex 连接组显式启用。按原有方式提交并驱动 run。
@@ -109,9 +107,9 @@ let submission = jobs.start_with_controls(&key, "request-1", "检查项目", &[]
 
 ## 原生 MCP 与会话撤权
 
-在预览包开启 `runtime-mcp`，使用 acp-client `d980a0a` 或 `c4cfe96`。该功能复用 CLI 的 MCP 连接，无需启动额外网关或启用 SQLite、QuickJS。已有独立轮次仍可通过原来的配置传入服务。核心库的 `mcp` 功能用于提供服务，两者可以分开使用。
+显式开启 `runtime-mcp`。该功能复用 CLI 的 MCP 连接，无需启动额外网关或启用 SQLite、QuickJS。已有独立轮次仍可通过原来的配置传入服务。核心库的 `mcp` 功能用于提供服务，两者可以分开使用。
 
-在打开首个会话前安装 [MCP 配置工厂](../src/tracked/mcp.rs)。下例中的 `policy` 由宿主管理，按账号、工作区和逻辑会话取出已批准的服务及撤销信号。
+在打开首个会话前安装 [MCP 配置工厂](../../../src/tracked/mcp.rs)。下例中的 `policy` 由宿主管理，按账号、工作区和逻辑会话取出已批准的服务及撤销信号。
 
 ```rust
 use turnforge::tracked::McpConfig;
@@ -139,11 +137,11 @@ let jobs = jobs.with_mcp(move |key| {
 
 宿主撤销一个授权范围时，先更新授权记录和服务端凭据，再调用该范围的 `revocation.cancel()`。ACP 监视器随之失效，活动轮次通过原生句柄请求取消。普通断线只释放对应连接的发现凭证。撤权后需要先释放旧会话，再以新授权严格恢复。启用本地 `code-mode` 时，可把同一信号传给 `LocalCodeMode::with_revocation`。它会中止脚本并阻止后续执行。所有实际工具仍需逐次校验身份、权限与参数，已产生的副作用无法回滚。
 
-工具缺失或宿主撤权发生在绑定前时，直接请求撤销预留，排队请求回到原队首。绑定后如果底层再次检查发现工具已消失，按实际证据结算。`NotSent` 会封存请求 ID，取消未确认或结果未知时仍阻止重发。参见[跨引擎回归](tests/tracked/mcp.rs)。
+工具缺失或宿主撤权发生在绑定前时，直接请求撤销预留，排队请求回到原队首。绑定后如果底层再次检查发现工具已消失，按实际证据结算。`NotSent` 会封存请求 ID，取消未确认或结果未知时仍阻止重发。参见[跨引擎回归](../../../tests/tracked/mcp.rs)。
 
 ## 长连接交互与停止原因
 
-在首次打开会话前，按引擎选择一个[交互入口](../src/tracked/interactions.rs)。这些方法会替换对应的配置工厂和回调，请在新工厂中传回原有的权限、沙箱及超时设置。已有自定义回调的应用也可以沿用原来的 `SessionGroup` 工厂。
+在首次打开会话前，按引擎选择一个[交互入口](../../../src/tracked/interactions.rs)。这些方法会替换对应的配置工厂和回调，请在新工厂中传回原有的权限、沙箱及超时设置。已有自定义回调的应用也可以沿用原来的 `SessionGroup` 工厂。
 
 | 入口 | 配置工厂返回值 | 交给宿主的 `native::Interaction` |
 | --- | --- | --- |
@@ -165,9 +163,9 @@ let jobs = jobs.with_codex_interactions(make_config, move |request| {
 ## 会话事件、工具和文件变更
 
 - 在首次驱动 `run` 前，从 `handle.snapshot().session_id` 取得 ID。通过 `jobs.subscribe(&id)?` 接收有容量限制的 `runtime::SessionEvent`。慢读者可能丢失增量，可用 `jobs.children(&id)?` 和 `jobs.tasks(&id)?` 刷新已观察的快照。
-- Claude 后台任务快照需要预览功能 `runtime-events`，可配合 `6b809e9`、`d980a0a` 或 `c4cfe96`。旧基线保持关闭。启动后缺少状态时保留未知，按会话内的任务和运行 ID 关联。宿主继续驱动协议读取才能取得新通知。
+- Claude 后台任务快照需要 `runtime-events`。启动后缺少状态时保留未知，按会话内的任务和运行 ID 关联。宿主继续驱动协议读取才能取得新通知。
 - 正文和工具更新走构造时提供的 `SessionNotification` 回调。`native::ToolEvent::from_update(&note.update)` 提取工具状态，按组、会话、请求和工具 ID 合并，缺失字段保留原值。
-- 文件内容仅由宿主显式订阅。ACP 通过 `ClientServices::on_tool_diffs` 提供工具级新旧文本，Codex 通过 `Config::with_turn_details` 的 `Detail::FileChanges` 提供条目级补丁，`Detail::Diff` 则是整轮补丁。列表更新按快照替换，空列表清除，未提供时保留原值。详见[两种原生回调测试](tests/tracked.rs)。文件快照不证明修改已写入磁盘。
+- 文件内容仅由宿主显式订阅。ACP 通过 `ClientServices::on_tool_diffs` 提供工具级新旧文本，Codex 通过 `Config::with_turn_details` 的 `Detail::FileChanges` 提供条目级补丁，`Detail::Diff` 则是整轮补丁。列表更新按快照替换，空列表清除，未提供时保留原值。详见[两种原生回调测试](../../../tests/tracked.rs)。文件快照不证明修改已写入磁盘。
 
 ## 退出和断线
 
@@ -175,11 +173,11 @@ let jobs = jobs.with_codex_interactions(make_config, move |request| {
 
 宿主先停止接收新请求，等待正在准备的提交返回。`jobs.active_turns()` 包含已保留但尚未轮询的轮次。`jobs.cancel_active()` 只向当时的轮次发信，返回新增信号数，重复调用可能为零。继续并发驱动所有 `run`，分别核对结果及回执，最后 `jobs.disconnect().await`。首个失败不能导致其他执行被丢弃。
 
-失联后可用 `jobs.actions(&id)?` 识别 `Invalid`，再调用 `jobs.release(&id).await` 释放本地绑定。该操作不能确认远端关闭，不能清除未决回执。参见[并发、取消与断线测试](tests/tracked.rs)。
+失联后可用 `jobs.actions(&id)?` 识别 `Invalid`，再调用 `jobs.release(&id).await` 释放本地绑定。该操作不能确认远端关闭，不能清除未决回执。参见[并发、取消与断线测试](../../../tests/tracked.rs)。
 
 ## 受信任宿主的原生事件
 
-在 `c4cfe96` 或对应的本地检出上显式开启 `native-events`。`runtime-events` 仍用于 Claude 任务等原有扩展。普通执行、Chord 和待核对查询无需打开原生数据回调。
+显式开启 `native-events`。`runtime-events` 仍用于 Claude 任务等原有扩展。普通执行、Chord 和待核对查询无需打开原生数据回调。
 
 ```rust
 use turnforge::runtime::NativePayload;
@@ -201,7 +199,7 @@ let mut jobs = jobs.with_native_events(move |key, request, event| {
 
 `TrackedGroup` 对每次 `start_turn` 绑定逻辑 Key、请求和原生会话。回调替换底层组的原生观察者。并发轮次保留各自的绑定，回放无新事件。底层提供的 `Update`、`Tool`、`Activity`、`CodexDetail` 和 `Finished` 通过同步借用透传。可从 `ToolPayload` 区分 ACP、Codex、Claude 和 Pi 的原生数据。连接级通知继续通过原有接口读取。
 
-宿主回调须快速返回，避免阻塞、写盘或记录敏感原文。原生参数、结果和文件内容不进入通用指标或 Chord。原有 `on_update` 仍负责正文与工具计数，两路不能重复累加。断线可能收到带错误的 `Finished`，预检失败和丢弃 Future 没有该通知。最终以 `run.await` 和持久回执为准。参见[并发与断线测试](tests/tracked.rs)。
+宿主回调须快速返回，避免阻塞、写盘或记录敏感原文。原生参数、结果和文件内容不进入通用指标或 Chord。原有 `on_update` 仍负责正文与工具计数，两路不能重复累加。断线可能收到带错误的 `Finished`，预检失败和丢弃 Future 没有该通知。最终以 `run.await` 和持久回执为准。参见[并发与断线测试](../../../tests/tracked.rs)。
 
 ## 长连接的只读订阅
 
@@ -214,11 +212,11 @@ let (submission, view) = submission.observed();
 let other_window = view.clone();
 ```
 
-`Replay` 的快照已是 `Replayed`。`Live` 必须继续在原本地执行器上驱动返回的 `run`，开始驱动时阶段从 `Connecting` 变为 `Executing`。订阅不会启动后台执行。通过 `with_acp_interactions`、`with_codex_interactions` 或 `with_claude_interactions` 交给宿主处理的审批显示 `WaitingForApproval`，提问与表单显示 `WaitingForInput`。多个交互同时存在时优先显示等待输入，全部答复或撤回后恢复执行状态。自定义底层回调不推断等待状态。直接调用 `TurnHandle::cancel` 不会主动发布 `Stopping`。结束时可见 `Completed`、`Cancelled` 或 `CheckReceipt`。丢弃 `run` 会提示核对回执，无法证明请求未提交。参见[长连接回归](tests/tracked.rs)。
+`Replay` 的快照已是 `Replayed`。`Live` 必须继续在原本地执行器上驱动返回的 `run`，开始驱动时阶段从 `Connecting` 变为 `Executing`。订阅不会启动后台执行。通过 `with_acp_interactions`、`with_codex_interactions` 或 `with_claude_interactions` 交给宿主处理的审批显示 `WaitingForApproval`，提问与表单显示 `WaitingForInput`。多个交互同时存在时优先显示等待输入，全部答复或撤回后恢复执行状态。自定义底层回调不推断等待状态。直接调用 `TurnHandle::cancel` 不会主动发布 `Stopping`。结束时可见 `Completed`、`Cancelled` 或 `CheckReceipt`。丢弃 `run` 会提示核对回执，无法证明请求未提交。参见[长连接回归](../../../tests/tracked.rs)。
 
 `Submission::metrics()` 为实际轮次返回[工具统计与用量](../README.md#工具统计与用量)的只读订阅。回放返回 `None`。每次订阅都属于当前连接组的当前轮次，跨账号同名会话与工具 ID 独立统计。用量区间与 `measurements(&receipt.report.usage)` 一致。观察者不持有审批、取消或追加权限。
 
-预览版 `tracked::Run` 现在是实现 `Future` 的结构体。直接 `run.await`、`tokio::join!` 和 `run.as_mut()` 仍可用。若已有容器要求原来的装箱 Future 类型，用 `run.into_boxed()` 取回内部 Future，无需再分配。
+`tracked::Run` 现在是实现 `Future` 的结构体。直接 `run.await`、`tokio::join!` 和 `run.as_mut()` 仍可用。若已有容器要求原来的装箱 Future 类型，用 `run.into_boxed()` 取回内部 Future，无需再分配。
 
 ## 忙碌操作与证据
 
@@ -228,4 +226,4 @@ let other_window = view.clone();
 - 本次目录的 8 项均未实现独立下一轮入队。查询或删除待执行项不能证明支持可靠入队。需要等下一轮时，由宿主明确选择已有持久队列。收到原生入队证据或投递结果未知时，禁止向宿主队列再写一次。
 - `group.start_turn` 返回句柄及待驱动的 future。保存句柄，在错误路径也读取 `snapshot()`。`delivery`、`accepted`、`queued`、`running` 和 `outcome` 分开判断。`NotSent`、`Cancelled`、`CancelUnconfirmed` 与 `Unknown` 有不同含义。取消请求发出后继续等待结果，结果不明时先核对，禁止自动重发。
 
-[回归用例](tests/runtime.rs) 展示了同一 Codex 连接的并发控制、四种协议的忙碌状态、Pi 中断和 OpenCode 方言回放。按[预演说明](../../../validation/forgedesk/README.md)使用固定提交离线复现。
+[回归用例](../../../tests/runtime.rs) 展示了同一 Codex 连接的并发控制、四种协议的忙碌状态、Pi 中断和 OpenCode 方言回放。按[预演说明](../../../validation/forgedesk/README.md)使用固定提交离线复现。

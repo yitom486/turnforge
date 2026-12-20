@@ -1,21 +1,13 @@
 name: Cargo release
-
 on:
   workflow_dispatch:
     inputs:
-      package:
-        description: Rust package
-        required: true
-        type: choice
-        options:
-          - turnforge
-          - turnforge-native
       version:
-        description: Exact crate version without v
+        description: Exact turnforge version without v
         required: true
         type: string
       publish:
-        description: Upload the verified crate from its matching release tag
+        description: Upload from the matching vX.Y.Z tag after verification
         type: boolean
         default: false
 
@@ -23,99 +15,81 @@ permissions:
   contents: read
 
 concurrency:
-  group: cargo-release-${{ inputs.package }}
+  group: cargo-release-turnforge
   cancel-in-progress: false
 
 jobs:
-  release:
+  preflight:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      PACKAGE: ${{ inputs.package }}
-      VERSION: ${{ inputs.version }}
-      FEATURES: chord,codex-reconcile,runtime-events,runtime-mcp,native-events
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Require exact package version and release tag for uploads
+      - name: Check version and upload tag
         env:
+          VERSION: ${{ inputs.version }}
           PUBLISH: ${{ inputs.publish }}
         run: |
-          case "$PACKAGE" in
-            turnforge)
-              manifest=Cargo.toml
-              tag="v$VERSION"
-              directory="$GITHUB_WORKSPACE" ;;
-            turnforge-native)
-              manifest=bindings/native/preview/Cargo.toml
-              tag="turnforge-native-v$VERSION"
-              directory="$RUNNER_TEMP/turnforge-native" ;;
-            *) exit 1 ;;
-          esac
-          python3 - "$manifest" <<'PY'
-          import os, sys, tomllib
-          with open(sys.argv[1], "rb") as source:
-              package = tomllib.load(source)["package"]
-          if (package["name"], package["version"]) != (os.environ["PACKAGE"], os.environ["VERSION"]):
-              sys.exit("Requested crate and version must match the manifest")
-          PY
-          if [[ "$PUBLISH" == true && "$GITHUB_REF" != "refs/tags/$tag" ]]; then
-            echo "::error::Select the matching tag $tag to publish"
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "turnforge") | .version')
+          test "$VERSION" = "$version" || { echo "::error::Expected turnforge $version"; exit 1; }
+          if [[ "$PUBLISH" == true && "$GITHUB_REF" != "refs/tags/v$version" ]]; then
+            echo "::error::Select the matching tag v$version to publish"
             exit 1
           fi
-          echo "CRATE_DIR=$directory" >> "$GITHUB_ENV"
+
+  native:
+    needs: preflight
+    uses: ./.github/workflows/native.yml
+
+  package:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - name: Test core and independent features
-        if: inputs.package == 'turnforge'
+      - name: Test the bridge and independent features
         run: |
           npm ci --prefix tests/fixtures --ignore-scripts --no-audit --no-fund
           cargo test --locked -p turnforge --features acp,chord -- --include-ignored
-          for feature in session-controls acp-runtime chord; do
-            cargo test --locked -p turnforge --no-default-features --features "$feature" -- --include-ignored
-            cargo tree --locked -p turnforge --edges normal --no-default-features --features "$feature" > "$RUNNER_TEMP/tree"
-            if grep -E 'rusqlite|libsqlite3-sys' "$RUNNER_TEMP/tree"; then exit 1; fi
+          for feature in session-controls acp-runtime chord native; do
+            cargo test --locked -p turnforge --no-default-features --features "$feature"
+            cargo tree --locked -p turnforge --edges normal --prefix none --no-default-features --features "$feature" > "$RUNNER_TEMP/tree"
+            if grep -E '^(rusqlite|libsqlite3-sys) ' "$RUNNER_TEMP/tree"; then exit 1; fi
+            if [[ "$feature" != native ]] && grep -E '^(acp-client|agent-client-protocol) ' "$RUNNER_TEMP/tree"; then exit 1; fi
           done
-      - name: Verify native crate using only published dependencies
-        if: inputs.package == 'turnforge-native'
-        run: |
-          python3 validation/forgedesk/candidate.py --registry "$CRATE_DIR"
-          cd "$CRATE_DIR"
-          cargo generate-lockfile
-          cargo metadata --locked --format-version 1 | jq -e '
-            def upstream($name; $repository):
-              [.packages[] | select(.name == $name)] |
-              length == 1 and .[0].repository == $repository and
-              .[0].source == "registry+https://github.com/rust-lang/crates.io-index";
-            upstream("turnforge"; "https://github.com/yitom486/turnforge") and
-            upstream("acp-client"; "https://github.com/yitom486/acp-client-rs")'
-          cargo check --locked --no-default-features --features "$FEATURES"
-          cp -r "$GITHUB_WORKSPACE/bindings/native/preview/tests" tests
-          cp "$GITHUB_WORKSPACE/bindings/native/tests/desktop.rs" tests/
-          cargo test --locked --features "$FEATURES"
-          mv tests "$RUNNER_TEMP/native-tests"
-      - name: Verify package before upload
-        run: |
-          cd "$CRATE_DIR"
-          cargo publish --locked --registry crates-io -p "$PACKAGE" --dry-run
-      - name: Publish verified package
-        if: inputs.publish && github.ref_type == 'tag'
+          cargo check --locked -p turnforge --all-features --all-targets
+      - name: Verify the packaged native feature against crates.io
+        run: cargo publish --locked --registry crates-io -p turnforge --features native,chord --dry-run
+
+  publish:
+    needs: [native, package]
+    if: inputs.publish && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish turnforge
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          test -n "$CARGO_REGISTRY_TOKEN" || { echo "::error::Missing CARGO_REGISTRY_TOKEN"; exit 1; }
-          cd "$CRATE_DIR"
-          cargo publish --locked --registry crates-io -p "$PACKAGE" --no-verify
-      - name: Install the published version in a standalone Rust app
-        if: inputs.publish && github.ref_type == 'tag'
+          if [[ -z "$CARGO_REGISTRY_TOKEN" || "$CARGO_REGISTRY_TOKEN" =~ [[:space:][:cntrl:]] ]]; then
+            echo "::error::Check CARGO_REGISTRY_TOKEN for missing value, whitespace or control characters"
+            exit 1
+          fi
+          cargo publish --locked --registry crates-io -p turnforge --features native,chord --no-verify
+      - name: Check the published version in a standalone Rust application
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           cd "$RUNNER_TEMP"
           cargo new --bin --vcs none turnforge-consumer
           cd turnforge-consumer
-          printf 'turnforge = { package = "%s", version = "=%s", features = ["chord"] }\n' "$PACKAGE" "$VERSION" >> Cargo.toml
-          echo 'fn main() { let _ = std::any::type_name::<turnforge::Key>(); }' > src/main.rs
-          if [[ "$PACKAGE" == turnforge-native ]]; then
-            echo 'fn main() { let _ = turnforge::runtime::discover; let _ = std::any::type_name::<turnforge::Key>(); }' > src/main.rs
-          fi
+          printf 'turnforge = { version = "=%s", features = ["native", "chord"] }\n' "$VERSION" >> Cargo.toml
+          echo 'fn main() { let _ = turnforge::runtime::discover; let _ = std::any::type_name::<turnforge::Key>(); }' > src/main.rs
           cargo check
-          cargo tree --locked -p "$PACKAGE" --depth 0
+          cargo tree --locked -p turnforge --depth 0
