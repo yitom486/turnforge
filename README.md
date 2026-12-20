@@ -4,14 +4,14 @@ TurnForge 为上层应用提供可组合的 Rust 智能体运行能力。宿主�
 
 ## 使用 TurnForge
 
-Rust 应用只需声明 `turnforge`。原生 CLI 连接、目录和会话组由 `native` 启用，桌面多窗口订阅再启用 `chord`。相邻工作区联调可以直接指向仓库根目录。
+Rust 应用只需声明 `turnforge`。原生 CLI 连接、目录和会话组由 `native` 启用，桌面多窗口订阅再启用 `chord`。通过 crates.io 接入时使用以下配置。
 
 ```toml
 [dependencies]
-turnforge = { path = "../turnforge", features = ["native", "chord"] }
+turnforge = { version = "0.1.5", features = ["native", "chord"] }
 ```
 
-发布 0.1.5 后将 `path = "../turnforge"` 换成 `version = "0.1.5"`。应用无需直接依赖 acp-client 或 ACP SDK。`turnforge::native` 提供独立轮次与引擎扩展，`turnforge::runtime` 提供目录和会话组，`turnforge::tracked` 将长连接接入 Durable 与 Telemetry。
+相邻工作区联调时将 `version = "0.1.5"` 换成 `path = "../turnforge"`。应用无需直接依赖 acp-client 或 ACP SDK。`turnforge::native` 提供独立轮次与引擎扩展，`turnforge::runtime` 提供目录和会话组，`turnforge::tracked` 将长连接接入 Durable 与 Telemetry。
 
 需要保留旧版接口的项目可以继续固定 Git 标签。
 

@@ -5,7 +5,8 @@ version = 4
 [[package]]
 name = "acp-client"
 version = "0.1.0"
-source = "git+https://github.com/yitom486/acp-client-rs?rev=b5877b3a0dc07bb3ae637662745937718fb5c947#b5877b3a0dc07bb3ae637662745937718fb5c947"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc8c11ac8603b1ddf09d8a84548acf5811f088f0b1fe57b546f3469ecdd0cbac"
 dependencies = [
  "agent-client-protocol",
  "base64",

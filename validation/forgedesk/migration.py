@@ -1,4 +1,4 @@
-"""Reopen a disposable TurnForge v0.1.4 ledger with local TurnForge and a pinned Rust client."""
+"""Reopen a disposable TurnForge v0.1.4 ledger with one TurnForge dependency and the crates.io client."""
 import argparse
 import json
 import os
@@ -15,19 +15,21 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("desk", nargs="?", type=Path, default=ROOT.parent / "forge-desk")
-parser.add_argument("client", nargs="?", type=Path, default=ROOT.parent / "acp-client")
+parser.add_argument("client", nargs="?", help=argparse.SUPPRESS)  # Old CLI accepted a local client path.
 parser.add_argument("--legacy-desk", type=Path,
                     help="Seed with this pre-migration ForgeDesk, then reopen with the migrated desk using turnforge/native.")
 parser.add_argument("--peers", type=Path, help="Directory with the two pinned ForgeDesk test binaries")
-parser.add_argument("--crate-candidate", action="store_true",
+sources = parser.add_mutually_exclusive_group()
+sources.add_argument("--published", action="store_true",
+                     help="Require the exact public release, without any path overrides")
+sources.add_argument("--crate-candidate", action="store_true",
                     help="Test an offline package rehearsal instead of the local checkout")
-parser.add_argument("--git-candidate", "--preview", action="store_true",
+sources.add_argument("--git-candidate", "--preview", action="store_true",
                     help="Compatibility alias for testing the current checkout")
 args = parser.parse_args()
-if args.crate_candidate and (not args.legacy_desk or args.git_candidate):
-    parser.error("--crate-candidate requires --legacy-desk and no preview flags")
+if (args.crate_candidate or args.published) and not args.legacy_desk:
+    parser.error("Versioned tests require --legacy-desk")
 DESK = args.desk.resolve()
-CLIENT = args.client.resolve()
 DUAL = args.legacy_desk is not None
 LEGACY = args.legacy_desk.resolve() if DUAL else DESK
 BUILD = ROOT / "target" / "validation" / "desktop"
@@ -88,7 +90,7 @@ def test(app, stage):
             sys.exit(f"Missing successful {stage} test {name}")
 
 
-def configure_app(app, packages):
+def configure_app(app, package):
     # Preserve the real host's feature choices, including opt-in native extensions.
     path = app / "Cargo.toml"
     text = path.read_text()
@@ -99,13 +101,14 @@ def configure_app(app, packages):
     if 'package = "turnforge-native"' in spec:
         spec = spec.replace('package = "turnforge-native", ', '')
         spec = spec.replace('features = [', 'features = ["native", ')
-    source = dependency(app, packages)
-    spec, count = re.subn(r'path = "\.\./turnforge(?:/bindings/native(?:/preview)?)?"', lambda _: source, spec)
+    source = dependency(app, package)
+    selector = r'(?:path = "\.\./turnforge(?:/bindings/native(?:/preview)?)?"|version = "=?[0-9.]+")'
+    spec, count = re.subn(selector, lambda _: source, spec)
     if count != 1:
-        sys.exit("Expected a local TurnForge path")
+        sys.exit("Expected one TurnForge path or version")
     path.write_text(text[:entry.start(1)] + spec + text[entry.end(1):])
     # Let Cargo update only the disposable copy for the changed runtime graph.
-    check_runtime(app, packages)
+    check_runtime(app, package)
     data = json.loads(cargo(app, "metadata", "--format-version", "1", "--no-deps",
                             "--locked", "--offline"))
     deps = data["packages"][0]["dependencies"]
@@ -119,21 +122,27 @@ def configure_app(app, packages):
     print("Verified migrated app uses only turnforge for its runtime", flush=True)
 
 
-def dependency(app, packages):
-    if packages:
-        version = crates.configure(app, packages)
-        return f'version = "={version}"'
+def dependency(app, package):
+    if args.crate_candidate:
+        crates.configure(app, package)
+    if args.crate_candidate or args.published:
+        return f'version = "={crates.version(ROOT / "Cargo.toml")}"'
     return "path = " + json.dumps(str(ROOT))
 
 
-def check_runtime(app, packages):
-    for name in ("turnforge", "acp-client"):
-        tree = cargo(app, "tree", "--offline", "-p", name, "--depth", "0")
-        source = packages.get(name) if packages else ROOT if name == "turnforge" else None
-        if source and f"({source})" not in tree:
-            sys.exit(f"Unexpected {name} source: {tree}")
-        if not source and crates.REV[:8] not in tree:
-            sys.exit(f"Expected pinned client: {tree}")
+def check_runtime(app, package):
+    flags = [] if args.published else ["--offline"]
+    tree = cargo(app, "tree", *flags, "-p", "turnforge", "--depth", "0")
+    if args.published:
+        released, _ = crates.registry_entry(app / "Cargo.lock", "turnforge")
+        if released != crates.version(ROOT / "Cargo.toml"):
+            sys.exit(f"Unexpected TurnForge release: {tree}")
+    elif f"({package})" not in tree:
+        sys.exit(f"Unexpected TurnForge source: {tree}")
+    client = crates.registry_entry(app / "Cargo.lock", "acp-client")
+    if client != crates.registry_entry(ROOT / "Cargo.lock", "acp-client"):
+        sys.exit("Expected the locked acp-client release and checksum")
+    print(f"Verified crates.io acp-client {client[0]} in {app.name}", flush=True)
 
 
 BUILD.mkdir(parents=True, exist_ok=True)
@@ -152,9 +161,9 @@ with TemporaryDirectory(dir=BUILD) as temp:
         if rev[:8] not in tree or f'#{rev}"' not in (seed / "Cargo.lock").read_text():
             sys.exit(f"Unexpected baseline {tree}")
 
-    packages = crates.prepare(ROOT, work, CLIENT, env) if args.crate_candidate else None
+    package = crates.prepare(ROOT, env) if args.crate_candidate else ROOT
     if DUAL:
-        configure_app(reopen, packages)
+        configure_app(reopen, package)
     else:
         # Retain the old app's own client while testing the new core.
         with (reopen / "Cargo.toml").open("a") as manifest:
@@ -176,7 +185,7 @@ name = "turnforge-desktop-consumer"
 version = "0.0.0"
 edition = "2024"
 [dependencies]
-turnforge = {{ {dependency(consumer, packages)}, features = ["native", "chord"] }}
+turnforge = {{ {dependency(consumer, package)}, features = ["native", "chord"] }}
 """)
-    check_runtime(consumer, packages)
+    check_runtime(consumer, package)
     subprocess.run(["cargo", "run", "--offline", "--locked"], cwd=consumer, env=env, check=True)

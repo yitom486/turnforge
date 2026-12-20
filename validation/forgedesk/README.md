@@ -4,13 +4,13 @@
 
 ## 验证单包迁移
 
-从 TurnForge 根目录运行，准备两份可信的 ForgeDesk 源码。旧版直接使用 TurnForge `1051d50` 与 acp-client `29ad5a2`。新版可使用原有本地预览路径或直接引用 TurnForge 根包。两份源码都要有 `src/acp_tests.rs`、`Cargo.toml` 和 `Cargo.lock`。新版应已有交互隔离回归测试。
+从 TurnForge 根目录运行，准备两份可信的 ForgeDesk 源码。旧版直接使用 TurnForge `1051d50` 与 acp-client `29ad5a2`。新版可使用原有本地预览路径、相邻根包或下方的版本依赖。两份源码都要有 `src/acp_tests.rs`、`Cargo.toml` 和 `Cargo.lock`。新版应已有交互隔离回归测试。
 
 正式迁移只需保留如下运行时依赖。删除对 `turnforge-native` 的包别名，保留现有导入路径，重新生成并审阅宿主锁文件。数据库、原生会话 ID、账号、配置与队列身份不变。
 
 ```toml
 [dependencies]
-turnforge = { path = "../turnforge", features = ["native", "chord"] }
+turnforge = { version = "=0.1.5", features = ["native", "chord"] }
 ```
 
 先在新版 ForgeDesk 中运行 `bash scripts/build-test-peer.sh`。脚本需要 Python 3.9+、Git、Rust、桌面编译依赖和离线 Cargo 缓存。使用 `--peers DIR` 可指定桌面模拟端所在目录。先用 `cargo fetch --locked` 准备根包依赖。
@@ -21,15 +21,17 @@ python3 validation/forgedesk/migration.py --legacy-desk ../forge-desk-legacy ../
 
 [迁移脚本](migration.py) 只修改临时副本。先核对旧版 Git 锁定来源，构建旧应用并写入测试数据库。在新版副本中切换至根包，核对实际依赖树，拒绝直接引用协议库或旧包。两次运行均使用受控模拟端。最后运行只依赖 TurnForge 的[独立应用](consumer.rs)，核对原生回放、用量、审批、表单和附件。`--preview` 与 `--git-candidate` 兼容旧命令，均验证当前根包。早期 `--preview-rev` 版本矩阵已由固定上游依赖取代。
 
-## 验证离线归档
+## 验证归档和正式版本
 
-在上游还未上架时，使用含固定 Git 提交的本地 acp-client 仓库。额外需要 tar 和支持多包打包的 Cargo。
+两种模式均核对 crates.io 的 acp-client 版本和校验和，无需本地 acp-client 仓库。旧版建库仍使用原来的 Git 锁文件与模拟端。
 
 ```sh
-python3 validation/forgedesk/migration.py --crate-candidate --legacy-desk ../forge-desk-legacy ../forge-desk ../acp-client
+python3 validation/forgedesk/migration.py --crate-candidate --legacy-desk ../forge-desk-legacy ../forge-desk
+python3 validation/forgedesk/migration.py --published --legacy-desk ../forge-desk-legacy ../forge-desk
 ```
 
-[归档脚本](crates.py) 创建临时工作区，用 Cargo 同时打包上游和根包，并验证 `native,chord` 构建。验证 TurnForge 归档中只有版本化的可选客户端依赖，且包含 MIT 许可。临时应用通过 `[patch.crates-io]` 使用解包目录。此过程不上传文件，无法证明公共注册表已可安装。
+- `--crate-candidate` 运行 [Cargo 打包检查](crates.py)。只覆盖尚待发布的 TurnForge，验证原生模块、MIT 许可和可选的版本依赖。旧命令末尾的客户端目录参数仍可传入，脚本不读取该目录。
+- `--published` 使用与根包版本完全一致的公开发行版，不注入路径覆盖。首次解析允许联网，之后离线运行测试。检查桌面副本和独立应用的锁文件，确认两个运行时包都来自 crates.io。
 
 ## 发布和兼容
 
