@@ -631,7 +631,7 @@ pub(super) fn start_pooled<S: ExecutionStore>(
     let (tx_reply, rx_reply) = oneshot::channel();
     let (cancel, stop) = watch::channel(false);
     let (steering, receiver) = match agent.launch {
-        Launch::Codex(_) if !matches!(submission, Submission::Media { .. }) => {
+        Launch::Codex(_) if matches!(submission, Submission::Text(_) | Submission::QueueHead) => {
             let (s, r) = codex::steering();
             (Some(s), Some(r))
         }

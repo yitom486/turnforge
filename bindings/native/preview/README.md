@@ -64,7 +64,7 @@ SQLite 首次结算时在版本 9 的库内增加 `turn_execution`，以原轮�
 | 输入来源 | 入口 | 行为 |
 | --- | --- | --- |
 | 已入队的指定请求 | `jobs.start_next(&key, expected_id).await` | 仅取该队首。文本和附件均取自已保存的快照。空队列或队首不符返回 `QueueChanged`，已有未决任务返回 `Pending`。 |
-| 桌面独立轮次的输入 | `jobs.start_submission(&key, request, submission).await` | 接收原 `native::Submission`。`QueueHead` 等价于 `start_next`。`Media` 沿用单附件的大小和格式限制，输入回执仅追加类型、字节数和 SHA-256。输出仍可能包含引擎复述的内容。 |
+| 桌面独立轮次的输入 | `jobs.start_submission(&key, request, submission).await` | 接收原 `native::Submission`。`QueueHead` 等价于 `start_next`。`Media` 兼容单附件。`Attachments` 按顺序直发 1–8 个 PNG、JPEG、WebP、WAV 或 MP3，合计最多 4 MiB。逐类核对智能体能力，任一类型不支持或未确认则整条停止。回执按顺序追加类型、字节数和 SHA-256，原始附件不进入持久队列。输出仍可能包含引擎复述的内容。 |
 | 原有多附件直接投递 | `jobs.start(&key, request, text, attachments).await` | 保留原有的附件快照及比对规则，不与桌面单附件的摘要格式互换。 |
 
 三种入口都可用对应的 `*_with_controls` 在发送前设置会话。配置或附件预检失败、派发前丢弃尚未驱动的 `run` 时，持久请求回到原队首。派发后丢失结果会阻止后续请求。宿主应持续驱动 `run`，自行决定是否继续队列。保留桌面对附件轮次禁用追加的规则。长连接的交互入口由宿主显式选择。

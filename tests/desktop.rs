@@ -290,6 +290,55 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 #[test]
 #[ignore = "requires local ACP test agent"]
+fn mixed_media_replay_is_order_sensitive_after_reopening_the_ledger() {
+    use turnforge::Attachment;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let run = |reverse: bool| {
+        let mut attachments = vec![
+            Attachment::new("image/png", PNG.to_vec()).unwrap(),
+            Attachment::audio("audio/wav", WAV.to_vec()).unwrap(),
+        ];
+        if reverse {
+            attachments.reverse();
+        }
+        let (job, _) = start(
+            p,
+            acp(p, "media"),
+            "ordered",
+            Submission::Attachments {
+                text: "read".into(),
+                attachments,
+            },
+        );
+        job.wait()
+    };
+    let reply = run(false).unwrap();
+    let blocks: Value = serde_json::from_str(&reply.output).unwrap();
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[2]["type"], "audio");
+    let history = Harness::open(p.join("db"))
+        .unwrap()
+        .history(&key(p))
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(!history[0].input.contains("UklGRg"));
+    assert_eq!(run(false).unwrap().stop, Stop::Replay);
+    assert!(matches!(
+        run(true),
+        Err(Error::Ledger(turnforge::Error::Conflict))
+    ));
+    assert_eq!(
+        fs::read_to_string(p.join("events"))
+            .unwrap()
+            .matches("session/prompt")
+            .count(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "requires local ACP test agent"]
 fn acp_media_order_legacy_receipt_and_changed_snapshot() {
     let tmp = tempfile::tempdir().unwrap();
     let p = tmp.path();

@@ -195,7 +195,9 @@ impl Agent {
         let (tx, rx) = oneshot::channel();
         let (cancel, stop) = watch::channel(false);
         let (steering, receiver) = match self.launch {
-            Launch::Codex(_) if !matches!(submission, Submission::Media { .. }) => {
+            Launch::Codex(_)
+                if matches!(submission, Submission::Text(_) | Submission::QueueHead) =>
+            {
                 let (s, r) = codex::steering();
                 (Some(s), Some(r))
             }
@@ -331,6 +333,11 @@ pub enum Submission {
     Media {
         text: String,
         attachment: crate::Attachment,
+    },
+    /// Ordered direct media. The receipt stores only metadata, never the payloads.
+    Attachments {
+        text: String,
+        attachments: Vec<crate::Attachment>,
     },
     /// Run only the expected request ID. Input comes exclusively from the store.
     QueueHead,
