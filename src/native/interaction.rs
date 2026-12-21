@@ -1,6 +1,6 @@
 //! One-shot, per-job replies. Never send these requests to an observation channel.
-use super::{Agent, Launch, PermissionOptionKind, codex, stdio};
-use std::sync::Arc;
+use super::{Agent, PermissionOptionKind, ToolEvent, codex, stdio};
+use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,189 @@ use super::progress::Waiting;
 #[cfg(not(feature = "chord"))]
 pub(crate) struct Waiting;
 pub(crate) type Sink = Arc<dyn Fn(Interaction) -> Option<Waiting> + Send + Sync>;
+pub(super) type ToolSink = Arc<dyn Fn(ToolEvent) + Send + Sync>;
+
+#[derive(Default)]
+pub(super) struct Callbacks {
+    pub capture: Option<super::history::Capture>,
+    pub tools: Option<ToolSink>,
+    pub interactions: Option<Sink>,
+    pub review_codex: bool,
+}
+
+/// Routes tool events and interactive approvals/forms on a persistent pooled connection to the
+/// currently active turn only. Dropping [`RouterGuard`] immediately detaches the turn so idle or
+/// late server requests can never leak across turns.
+#[derive(Default)]
+pub(super) struct TurnRouter {
+    slot: Mutex<Option<Callbacks>>,
+}
+
+pub(super) struct RouterGuard(Arc<TurnRouter>);
+
+impl Drop for RouterGuard {
+    fn drop(&mut self) {
+        *self.0.slot.lock().unwrap() = None;
+    }
+}
+
+impl TurnRouter {
+    pub(super) fn bind(self: &Arc<Self>, callbacks: Callbacks) -> RouterGuard {
+        *self.slot.lock().unwrap() = Some(callbacks);
+        RouterGuard(self.clone())
+    }
+
+    pub(super) fn capture(&self) -> Option<super::history::Capture> {
+        self.slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|c| c.capture.clone())
+    }
+
+    fn current_sink(&self) -> Option<Sink> {
+        self.slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|c| c.interactions.clone())
+    }
+
+    fn current_review_sink(&self) -> Option<Sink> {
+        self.slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|c| c.review_codex)
+            .and_then(|c| c.interactions.clone())
+    }
+
+    pub(super) fn emit_acp_tool(&self, event: stdio::ToolEvent) {
+        let sink = self
+            .slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|c| c.tools.clone());
+        if let Some(sink) = sink {
+            sink(event.into());
+        }
+    }
+
+    pub(super) fn emit_codex_tool(&self, event: codex::ToolEvent) {
+        let sink = self
+            .slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|c| c.tools.clone());
+        if let Some(sink) = sink
+            && let Some(event) = ToolEvent::codex(event)
+        {
+            sink(event);
+        }
+    }
+
+    pub(super) fn install_acp(
+        self: &Arc<Self>,
+        mut options: stdio::SessionOptions,
+        has_interactions: bool,
+    ) -> stdio::SessionOptions {
+        if !has_interactions {
+            return options;
+        }
+        let reviewer = self.clone();
+        options.permissions = options.permissions.with_reviewer(move |r| {
+            let sink = reviewer.current_sink();
+            async move {
+                match sink {
+                    Some(sink) => review(sink, r).await,
+                    None => None,
+                }
+            }
+        });
+        let forms = self.clone();
+        options.forms = Some(stdio::FormHandler::new(move |req| {
+            let sink = forms.current_sink();
+            async move {
+                let Some(sink) = sink else {
+                    return stdio::FormAnswer::Cancel;
+                };
+                let (tx, rx) = oneshot::channel();
+                let _waiting = sink(Interaction::AcpForm(Box::new(req), tx));
+                rx.await.unwrap_or(stdio::FormAnswer::Cancel)
+            }
+        }));
+        options
+    }
+
+    pub(super) fn install_codex(
+        self: &Arc<Self>,
+        mut config: codex::Config,
+        has_interactions: bool,
+        review_codex: bool,
+    ) -> codex::Config {
+        if self.capture().is_some() {
+            let router = self.clone();
+            config = config.with_turn_details(move |e| {
+                if let Some(s) = router.capture() {
+                    s.codex(e)
+                }
+            });
+        }
+        let tools = self.clone();
+        config = config.with_tool_events(move |e| tools.emit_codex_tool(e));
+        if !has_interactions {
+            return config;
+        }
+        let questions = self.clone();
+        let mcp = self.clone();
+        let openai = self.clone();
+        config = config
+            .with_user_input(move |req| {
+                let sink = questions.current_sink();
+                async move {
+                    let Some(sink) = sink else {
+                        return codex::Answers::default();
+                    };
+                    let (tx, rx) = oneshot::channel();
+                    let _waiting = sink(Interaction::Questions(req, tx));
+                    rx.await.unwrap_or_default()
+                }
+            })
+            .with_mcp_form(move |req| {
+                let sink = mcp.current_sink();
+                async move {
+                    match sink {
+                        Some(sink) => form(sink, req, Interaction::McpForm).await,
+                        None => codex::FormAnswer::Cancel,
+                    }
+                }
+            })
+            .with_openai_form(move |req| {
+                let sink = openai.current_sink();
+                async move {
+                    match sink {
+                        Some(sink) => form(sink, req, Interaction::OpenAiForm).await,
+                        None => codex::FormAnswer::Cancel,
+                    }
+                }
+            });
+        if review_codex {
+            let reviewer = self.clone();
+            config = config.with_reviewer(move |r| {
+                let sink = reviewer.current_review_sink();
+                async move {
+                    match sink {
+                        Some(sink) => codex_review(sink, r).await,
+                        None => false,
+                    }
+                }
+            });
+        }
+        config
+    }
+}
 
 impl Agent {
     /// Explicitly replaces ACP review/form callbacks and Codex question/form
@@ -68,22 +251,43 @@ impl Agent {
             send(card);
             Some(guard)
         });
-        self.launch = match self.launch {
-            Launch::Acp(mut a) => {
-                a.options = acp(a.options, sink);
-                Launch::Acp(a)
-            }
-            Launch::Codex(c) => {
-                let config = codex_inputs(*c, sink.clone());
-                let config = if review_codex {
-                    config.with_reviewer(move |r| codex_review(sink.clone(), r))
-                } else {
-                    config
-                };
-                Launch::Codex(Box::new(config))
-            }
-        };
+        self.callbacks.interactions = Some(sink);
+        self.callbacks.review_codex = review_codex;
         self
+    }
+}
+
+pub(super) fn apply_direct_acp(
+    options: stdio::SessionOptions,
+    callbacks: &Callbacks,
+) -> stdio::SessionOptions {
+    match &callbacks.interactions {
+        Some(sink) => acp(options, sink.clone()),
+        None => options,
+    }
+}
+
+pub(super) fn apply_direct_codex(config: codex::Config, callbacks: Callbacks) -> codex::Config {
+    let config = match callbacks.capture {
+        Some(capture) => config.with_turn_details(move |e| capture.codex(e)),
+        None => config,
+    };
+    let config = match callbacks.tools {
+        Some(send) => config.with_tool_events(move |e| {
+            if let Some(event) = ToolEvent::codex(e) {
+                send(event);
+            }
+        }),
+        None => config,
+    };
+    let Some(sink) = callbacks.interactions else {
+        return config;
+    };
+    let config = codex_inputs(config, sink.clone());
+    if callbacks.review_codex {
+        config.with_reviewer(move |r| codex_review(sink.clone(), r))
+    } else {
+        config
     }
 }
 

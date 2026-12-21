@@ -113,10 +113,10 @@ impl<S: ExecutionStore> Harness<S> {
             self.cancel_open(&ticket)?;
             return Err(error.into());
         }
-        let response = session.run(&input);
+        let response = session.run(&input).map(|text| (text, session.take_parts()));
         // A failed close or ambiguous send must leave the sent receipt pending.
         session.close()?;
-        let output = match response {
+        let (output, parts) = match response {
             Ok(output) => output,
             Err(error) => {
                 if error.is_cancelled() {
@@ -125,7 +125,7 @@ impl<S: ExecutionStore> Harness<S> {
                 return Err(error);
             }
         };
-        self.complete(&ticket, &output)?;
+        self.complete_with_parts(&ticket, &output, &parts)?;
         let (audio, images) = images
             .iter()
             .map(|i| i.info().clone())

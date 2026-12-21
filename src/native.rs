@@ -1,11 +1,14 @@
-//! One worker and one native connection per submitted turn.
+//! Native turn execution, supporting both one-shot workers and managed persistent pools.
 mod connection;
 mod controls;
+mod history;
 pub(crate) mod input;
 pub(crate) mod interaction;
 pub(crate) mod metrics;
+mod pool;
 #[cfg(feature = "chord")]
 pub use metrics::{MetricsObserver, ToolTiming, TurnMetrics};
+pub use pool::{PoolConfig, PoolStats, SessionPool};
 #[cfg(feature = "chord")]
 pub(crate) mod progress;
 use crate::{
@@ -75,6 +78,7 @@ pub struct Agent {
     context: Option<Box<dyn Fn(u64, u64) + Send>>,
     profile: String,
     launch: Launch,
+    callbacks: interaction::Callbacks,
     note: fn(Stop) -> String,
 }
 
@@ -99,6 +103,7 @@ impl Agent {
             claim: None,
             context: None,
             launch: Launch::Codex(Box::new(config)),
+            callbacks: Default::default(),
         })
     }
     pub fn acp(
@@ -143,8 +148,8 @@ impl Agent {
                 config,
                 options,
                 settings: Vec::new(),
-                tools: None,
             })),
+            callbacks: Default::default(),
         })
     }
 
@@ -220,12 +225,15 @@ impl Agent {
                         claim: if input.is_none() { self.claim } else { None },
                         cwd,
                         request,
-                        launch: RefCell::new(Some((self.launch, receiver))),
+                        launch: RefCell::new(Some((self.launch, self.callbacks, receiver))),
+                        pool: None,
                         shared: Rc::new(Shared {
                             meter: RefCell::new(meter),
-                            io: tokio::runtime::Builder::new_current_thread()
-                                .enable_all()
-                                .build()?,
+                            io: Rc::new(
+                                tokio::runtime::Builder::new_current_thread()
+                                    .enable_all()
+                                    .build()?,
+                            ),
                             #[cfg(feature = "chord")]
                             progress: self.progress,
                             stop,
@@ -271,6 +279,21 @@ impl Agent {
             steering,
             rx,
         })
+    }
+
+    /// Like [`Self::start`], reusing a warm persistent connection in `pool` when the logical key,
+    /// profile, bound native thread ID, and runtime configuration match. Preserves identical
+    /// receipt, queue-claim, interaction, steering, and cancellation boundaries.
+    pub fn start_pooled<S: ExecutionStore>(
+        self,
+        pool: &SessionPool,
+        store: impl FnOnce() -> crate::Result<Harness<S>> + Send + 'static,
+        key: Key,
+        request: String,
+        submission: Submission,
+        emit: impl Fn(&str) + Send + 'static,
+    ) -> Result<Job, Error> {
+        pool::start_pooled(self, pool, store, key, request, submission, emit)
     }
 }
 
@@ -440,7 +463,7 @@ struct Shared {
     meter: RefCell<metrics::Meter>,
     #[cfg(feature = "chord")]
     progress: progress::Progress,
-    io: tokio::runtime::Runtime,
+    io: Rc<tokio::runtime::Runtime>,
     stop: watch::Receiver<bool>,
     emit: Box<dyn Fn(&str)>,
     media: Option<input::Media>,
@@ -458,7 +481,14 @@ struct Engine {
     profile: String,
     cwd: PathBuf,
     request: String,
-    launch: RefCell<Option<(Launch, Option<codex::SteeringReceiver>)>>,
+    launch: RefCell<
+        Option<(
+            Launch,
+            interaction::Callbacks,
+            Option<codex::SteeringReceiver>,
+        )>,
+    >,
+    pool: Option<pool::PoolContext>,
     shared: Rc<Shared>,
 }
 impl ports::Runtime for Engine {
@@ -496,14 +526,30 @@ impl ports::Runtime for Engine {
     }
     fn open(&self, resume: Option<&str>) -> Result<Self::Session, Error> {
         self.check_cancelled()?;
-        let (launch, steer) = self.launch.take().ok_or(ClientError::SessionClosed)?;
+        let (launch, mut callbacks, steer) =
+            self.launch.take().ok_or(ClientError::SessionClosed)?;
+        if let Some(capture) = &callbacks.capture {
+            capture.prepare(&self.cwd, &mut callbacks.tools);
+        }
         let mode = resume.map_or(OpenMode::New, OpenMode::RestoreOnly);
-        self.shared.io.block_on(connection::open(
-            launch,
-            &self.cwd,
-            mode,
-            steer,
-            self.shared.clone(),
-        ))
+        match &self.pool {
+            Some(pool) => self.shared.io.block_on(connection::open_pooled(
+                pool,
+                launch,
+                callbacks,
+                &self.cwd,
+                mode,
+                steer,
+                self.shared.clone(),
+            )),
+            None => self.shared.io.block_on(connection::open_one_shot(
+                launch,
+                callbacks,
+                &self.cwd,
+                mode,
+                steer,
+                self.shared.clone(),
+            )),
+        }
     }
 }

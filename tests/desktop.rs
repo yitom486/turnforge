@@ -868,3 +868,340 @@ fn observers_retain_silent_replay_and_startup_error_after_completion() {
     ));
     assert_eq!(observer.snapshot(), Phase::CheckReceipt);
 }
+
+fn start_pooled(
+    dir: &Path,
+    pool: &turnforge::native::SessionPool,
+    agent: Agent,
+    id: &str,
+    input: Submission,
+) -> (turnforge::native::Job, mpsc::Receiver<String>) {
+    let db = dir.join("db");
+    let (tx, rx) = mpsc::channel();
+    let job = agent
+        .start_pooled(
+            pool,
+            move || Harness::open(db),
+            key(dir),
+            id.into(),
+            input,
+            move |s| {
+                let _ = tx.send(s.into());
+            },
+        )
+        .unwrap();
+    (job, rx)
+}
+
+#[test]
+#[ignore = "requires local Codex test server"]
+fn pooled_codex_reuses_warm_connection_across_turns_steer_cancel_and_config_changes() {
+    use turnforge::native::SessionPool;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    fs::write(p.join("mode"), "desk-read").unwrap();
+    let pool = SessionPool::new();
+    let run = |id, input| start_pooled(p, &pool, codex_agent(), id, text(input));
+
+    let (job, rx) = run("1", "early");
+    assert_eq!(job.wait().unwrap().output, "abc");
+    assert_eq!(rx.iter().collect::<String>(), "abc");
+    assert!(pool.has_warm(&key(p)));
+    assert_eq!((pool.stats().hits, pool.stats().misses), (0, 1));
+
+    // Silent replay must neither send RPCs nor disturb the warm connection.
+    let (job, rx) = run("1", "early");
+    assert_eq!(job.wait().unwrap().stop, Stop::Replay);
+    assert!(rx.iter().next().is_none());
+    assert!(pool.has_warm(&key(p)));
+
+    // Turn 2: pool hit + steering.
+    let (job, rx) = run("2", "hold");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(6)).unwrap(), "ready");
+    let steer = job.steering.clone().unwrap();
+    let io = runtime();
+    io.block_on(steer.steer("clarify")).unwrap();
+    assert_eq!(io.block_on(job.finish()).unwrap().output, "readycontinued");
+    assert_eq!((pool.stats().hits, pool.stats().misses), (1, 1));
+
+    // Turn 3: pool hit + confirmed cancellation keeps the warm connection reusable.
+    let (job, rx) = run("3", "hold");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(6)).unwrap(), "ready");
+    job.cancel();
+    assert!(matches!(
+        job.wait(),
+        Err(Error::Client(ClientError::Cancelled))
+    ));
+    assert_eq!(
+        Harness::open(p.join("db"))
+            .unwrap()
+            .status(&key(p), "3")
+            .unwrap(),
+        Some(State::Cancelled)
+    );
+    assert!(pool.has_warm(&key(p)));
+
+    // Turn 4: still hits the same warm connection with zero thread/resume.
+    let (job, _) = run("4", "again");
+    assert_eq!(job.wait().unwrap().output, "again");
+    assert_eq!((pool.stats().hits, pool.stats().misses), (3, 1));
+    let log = fs::read_to_string(p.join("log")).unwrap();
+    assert_eq!(log.matches("initialize\n").count(), 1);
+    assert_eq!(log.matches("thread/start").count(), 1);
+    assert_eq!(log.matches("thread/resume").count(), 0);
+    assert_eq!(log.matches("turn/start").count(), 4);
+
+    // Turn 5: changing sandbox disconnects the warm process cleanly before reopening.
+    fs::write(p.join("mode"), "desk-write").unwrap();
+    let mut write_cfg = codex::Config::default();
+    write_cfg.program = peer();
+    write_cfg.approval = codex::ApprovalPolicy::Never;
+    write_cfg.sandbox = codex::Sandbox::WorkspaceWrite;
+    let write_agent = Agent::codex(Scope::Account("owner/store"), write_cfg).unwrap();
+    let (job, _) = start_pooled(p, &pool, write_agent, "5", text("writable"));
+    assert_eq!(job.wait().unwrap().output, "writable");
+    assert_eq!((pool.stats().hits, pool.stats().misses), (3, 2));
+    let log = fs::read_to_string(p.join("log")).unwrap();
+    assert_eq!(log.matches("initialize\n").count(), 2);
+    assert_eq!(log.matches("thread/resume").count(), 1);
+    assert_eq!(log.matches("turn/start").count(), 5);
+
+    // Turn 6: mid-turn crash evicts the dead connection and leaves receipt pending.
+    let mut crash_cfg = codex::Config::default();
+    crash_cfg.program = peer();
+    crash_cfg.approval = codex::ApprovalPolicy::Never;
+    crash_cfg.sandbox = codex::Sandbox::WorkspaceWrite;
+    let crash_agent = Agent::codex(Scope::Account("owner/store"), crash_cfg).unwrap();
+    let (job, _) = start_pooled(p, &pool, crash_agent, "6", text("crash"));
+    assert!(job.wait().is_err());
+    assert!(!pool.has_warm(&key(p)));
+    assert_eq!(
+        Harness::open(p.join("db"))
+            .unwrap()
+            .status(&key(p), "6")
+            .unwrap(),
+        Some(State::Sent)
+    );
+    assert!(run("7", "never-retry").0.wait().is_err());
+    pool.shutdown_and_wait(Duration::from_secs(2));
+}
+
+#[test]
+#[ignore = "requires local ACP test agent"]
+fn pooled_acp_reuses_warm_connection_rebinds_interactions_and_reclaims_idle() {
+    use std::sync::{Arc, Mutex};
+    use turnforge::native::{PoolConfig, SessionPool};
+
+    // Part 1: multi-turn reuse, queue-claim delivery, confirmed cancel, and idle TTL expiry.
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let pool = SessionPool::with_config(PoolConfig {
+        idle_timeout: Duration::from_millis(200),
+        max_idle: 4,
+    });
+    assert_eq!(
+        start_pooled(p, &pool, acp(p, "ok"), "1", text("first"))
+            .0
+            .wait()
+            .unwrap()
+            .output,
+        "你好first"
+    );
+    let mut h = Harness::open(p.join("db")).unwrap();
+    h.enqueue(&key(p), acp(p, "ok").profile(), "2", "queued")
+        .unwrap();
+    let claimed = Arc::new(Mutex::new(None));
+    let capture = claimed.clone();
+    let queued_agent = acp(p, "ok").with_queue_claim(move |s| {
+        *capture.lock().unwrap() = Some(s.to_owned());
+    });
+    assert_eq!(
+        start_pooled(p, &pool, queued_agent, "2", Submission::QueueHead)
+            .0
+            .wait()
+            .unwrap()
+            .output,
+        "你好queued"
+    );
+    assert_eq!(claimed.lock().unwrap().as_deref(), Some("queued"));
+    let (job, rx) = start_pooled(p, &pool, acp(p, "ok"), "3", text("hold"));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(6)).unwrap(), "ready");
+    job.cancel();
+    assert!(matches!(
+        job.wait(),
+        Err(Error::Client(ClientError::Cancelled))
+    ));
+    let log = fs::read_to_string(p.join("events")).unwrap();
+    assert_eq!(log.matches("initialize").count(), 1);
+    assert_eq!(log.matches("session/new").count(), 1);
+    assert_eq!(log.matches("session/load").count(), 0);
+    assert_eq!(log.matches("session/prompt").count(), 3);
+    assert_eq!((pool.stats().hits, pool.stats().misses), (2, 1));
+
+    // Wait for idle timeout reclamation.
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while pool.stats().idle > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "idle slot did not expire"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(pool.stats().evictions >= 1);
+    assert_eq!(
+        start_pooled(p, &pool, acp(p, "ok"), "4", text("restored"))
+            .0
+            .wait()
+            .unwrap()
+            .output,
+        "你好restored"
+    );
+    let log = fs::read_to_string(p.join("events")).unwrap();
+    assert_eq!(log.matches("session/load").count(), 1);
+    pool.shutdown_and_wait(Duration::from_secs(2));
+
+    // Part 2: per-turn interaction sinks rebind cleanly on a warm connection.
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path();
+    let form_pool = SessionPool::new();
+    for (turn_id, answer, expected) in [
+        (
+            "f1",
+            stdio::FormAnswer::Submit(
+                [("language".to_owned(), stdio::Field::String("ja".to_owned()))]
+                    .into_iter()
+                    .collect(),
+            ),
+            "accept",
+        ),
+        ("f2", stdio::FormAnswer::Decline, "decline"),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let agent = acp(f, "forms").with_interactions(move |card| {
+            tx.send(card).unwrap();
+        });
+        let (job, _) = start_pooled(f, &form_pool, agent, turn_id, text("language?"));
+        let Interaction::AcpForm(_, reply) = rx.recv_timeout(Duration::from_secs(6)).unwrap()
+        else {
+            panic!("expected form interaction");
+        };
+        assert!(reply.send(answer).is_ok());
+        assert_eq!(job.wait().unwrap().output, expected);
+    }
+    let form_log = fs::read_to_string(f.join("events")).unwrap();
+    assert_eq!(form_log.matches("initialize").count(), 1);
+    assert_eq!(form_log.matches("session/new").count(), 1);
+    assert_eq!(form_log.matches("session/load").count(), 0);
+    assert_eq!(form_log.matches("session/prompt").count(), 2);
+    assert_eq!(form_pool.stats().hits, 1);
+    form_pool.shutdown_and_wait(Duration::from_secs(2));
+}
+
+#[test]
+#[ignore = "requires local ACP test agent"]
+fn pooled_lru_evicts_oldest_idle_connection_when_capacity_exceeded() {
+    use turnforge::native::{PoolConfig, SessionPool};
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let pool = SessionPool::with_config(PoolConfig {
+        idle_timeout: Duration::from_secs(60),
+        max_idle: 1,
+    });
+    assert_eq!(
+        start_pooled(a.path(), &pool, acp(a.path(), "ok"), "1", text("a"))
+            .0
+            .wait()
+            .unwrap()
+            .output,
+        "你好a"
+    );
+    assert!(pool.has_warm(&key(a.path())));
+    assert_eq!(
+        start_pooled(b.path(), &pool, acp(b.path(), "ok"), "1", text("b"))
+            .0
+            .wait()
+            .unwrap()
+            .output,
+        "你好b"
+    );
+    assert!(!pool.has_warm(&key(a.path())));
+    assert!(pool.has_warm(&key(b.path())));
+    assert_eq!(pool.stats().idle, 1);
+    assert_eq!(pool.stats().evictions, 1);
+    pool.shutdown_and_wait(Duration::from_secs(2));
+    assert_eq!(pool.stats().idle, 0);
+}
+
+#[test]
+#[ignore = "requires local test peers"]
+fn history_parts_are_scoped_to_completed_jobs_and_survive_reopen() {
+    use turnforge::{ChangeKind, ToolOutcome, TurnPart};
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    fs::write(p.join("mode"), "desk-read").unwrap();
+    let pool = turnforge::native::SessionPool::new();
+    let (tx, rx) = mpsc::channel();
+    let (job, _) = start_pooled(
+        p,
+        &pool,
+        codex_agent().with_summary(move |delta| tx.send(delta.to_owned()).unwrap()),
+        "first",
+        text("details"),
+    );
+    job.wait().unwrap();
+    assert_eq!(rx.try_iter().collect::<String>(), "summary");
+    let (job, _) = start_pooled(
+        p,
+        &pool,
+        codex_agent().with_history_parts(),
+        "next",
+        text("early"),
+    );
+    job.wait().unwrap();
+    assert_eq!(pool.stats().hits, 1);
+    let h = Harness::open(p.join("db")).unwrap();
+    let results = h.turn_parts(&key(p), &["first", "next"]).unwrap();
+    let parts = &results["first"];
+    assert!(
+        parts
+            .items
+            .iter()
+            .any(|item| matches!(item,TurnPart::Summary{text} if text=="summary"))
+    );
+    assert!(parts.items.iter().any(
+        |item| matches!(item,TurnPart::Tool{outcome:ToolOutcome::Completed,changes,..}
+        if changes.len()==1 && changes[0].path=="d" && changes[0].change==ChangeKind::Add)
+    ));
+    assert!(!serde_json::to_string(parts).unwrap().contains("private"));
+    assert!(!results.contains_key("next"));
+    let other = Key::new(p.to_str().unwrap(), "someone", Channel::Topic, "topic");
+    assert!(h.turn_parts(&other, &["first"]).unwrap().is_empty());
+    pool.shutdown_and_wait(Duration::from_secs(2));
+
+    let acp_dir = tempfile::tempdir().unwrap();
+    let p = acp_dir.path();
+    let (job, _) = start(
+        p,
+        acp(p, "controls").with_history_parts(),
+        "one",
+        text("timeline"),
+    );
+    assert_eq!(job.wait().unwrap().output, "public reply");
+    let h = Harness::open(p.join("db")).unwrap();
+    let results = h.turn_parts(&key(p), &["one"]).unwrap();
+    let parts = &results["one"];
+    assert!(
+        parts
+            .items
+            .iter()
+            .any(|item| matches!(item,TurnPart::Summary{text} if text=="公开摘要"))
+    );
+    assert!(parts.items.iter().any(
+        |item| matches!(item,TurnPart::Tool{outcome:ToolOutcome::Completed,changes,..}
+        if changes.len()==1 && changes[0].path=="src/demo.rs")
+    ));
+    let json = serde_json::to_string(parts).unwrap();
+    for private in ["secret", "hidden title", "private"] {
+        assert!(!json.contains(private));
+    }
+}

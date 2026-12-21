@@ -13,6 +13,8 @@ pub use image::{Attachment, Image, ImageRef, MAX_IMAGE_BYTES, MAX_IMAGES};
 pub mod memory;
 #[cfg(feature = "native")]
 pub mod native;
+mod parts;
+pub use parts::{ChangeKind, ToolKind, ToolOutcome, TurnDiff, TurnPart, TurnParts};
 mod policy;
 mod receipt;
 #[cfg(feature = "native")]
@@ -41,8 +43,8 @@ pub use adapters::mcp;
 pub use adapters::sqlite::SqliteStore;
 pub(crate) use domain::validate;
 pub use domain::{
-    Channel, Claim, Key, Pending, SessionSummary, Start, State, Ticket, Turn, TurnCounts,
-    Unfinished,
+    Channel, Claim, HistoryHit, HistoryPage, Key, Pending, SessionSummary, Start, State, Ticket,
+    Turn, TurnCounts, Unfinished,
 };
 
 /// Application entry point. The default adapter preserves Harness::open(path).

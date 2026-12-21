@@ -33,6 +33,15 @@ pub trait ExecutionStore {
     }
     fn bind(&mut self, ticket: &Ticket, thread: &str) -> Result<()>;
     fn complete(&mut self, ticket: &Ticket, output: &str) -> Result<()>;
+    /// Adapters without timeline storage retain the text-only completion contract.
+    fn complete_with_parts(
+        &mut self,
+        ticket: &Ticket,
+        output: &str,
+        _parts: &crate::TurnParts,
+    ) -> Result<()> {
+        self.complete(ticket, output)
+    }
     fn cancel_open(&mut self, ticket: &Ticket) -> Result<()>;
     fn confirm_cancel(&mut self, ticket: &Ticket) -> Result<()>;
 
@@ -95,8 +104,61 @@ pub trait ConversationStore {
         channel: Channel,
     ) -> Result<Vec<Unfinished>>;
     fn history(&self, key: &Key) -> Result<Vec<Turn>>;
+    /// Load display metadata only for explicitly requested, completed receipts.
+    fn turn_parts(
+        &self,
+        _key: &Key,
+        _requests: &[&str],
+    ) -> Result<std::collections::HashMap<String, crate::TurnParts>> {
+        Ok(Default::default())
+    }
+    /// Read up to `limit` completed turns strictly older than `before` (or from the
+    /// newest tail when `before` is `None`), returned in ascending chronological order.
+    fn history_page(
+        &self,
+        key: &Key,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<crate::HistoryPage> {
+        let all = self.history(key)?;
+        let total = all.len();
+        if limit == 0 || total == 0 {
+            return Ok(crate::HistoryPage {
+                turns: Vec::new(),
+                total,
+                next_before: None,
+                has_more: false,
+            });
+        }
+        let end = before
+            .map(|cursor| {
+                usize::try_from(cursor.saturating_sub(1))
+                    .unwrap_or(0)
+                    .min(total)
+            })
+            .unwrap_or(total);
+        let start = end.saturating_sub(limit);
+        let turns = all.into_iter().skip(start).take(end - start).collect();
+        Ok(crate::HistoryPage {
+            turns,
+            total,
+            next_before: (start > 0).then_some((start + 1) as i64),
+            has_more: start > 0,
+        })
+    }
     fn list(&self, workspace: &str, principal: &str, channel: Channel) -> Result<Vec<String>>;
     fn turn_counts(&self, key: &Key) -> Result<TurnCounts>;
+}
+
+/// Optional full-text lookup. Never include queued, unconfirmed or abandoned requests.
+pub trait HistorySearchStore {
+    fn search_history(
+        &self,
+        workspace: &str,
+        principal: &str,
+        channel: Channel,
+        query: &str,
+    ) -> Result<Vec<crate::HistoryHit>>;
 }
 
 /// Reads must check tool permissions and source visibility in a single consistent snapshot.

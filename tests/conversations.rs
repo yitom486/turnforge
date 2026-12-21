@@ -7,6 +7,76 @@ fn topic() -> Key {
 }
 
 #[test]
+fn history_page_walks_backwards_in_chronological_slices_without_decoding_older_rows() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite");
+    let mut h = Harness::open(&path).unwrap();
+    let k = topic();
+    let other = Key::new("workspace", "alice", Channel::Topic, "other");
+    for i in 0..7 {
+        let id = format!("req-{i}");
+        let Start::Ready { ticket, .. } = h.begin(&k, "agent", &id, &format!("q-{i}")).unwrap()
+        else {
+            panic!()
+        };
+        h.bind(&ticket, "thread-a").unwrap();
+        h.complete(&ticket, &format!("a-{i}")).unwrap();
+    }
+    let Start::Ready { ticket, .. } = h.begin(&other, "agent", "o1", "other-q").unwrap() else {
+        panic!()
+    };
+    h.bind(&ticket, "thread-b").unwrap();
+    h.complete(&ticket, "other-a").unwrap();
+
+    // Pending / unfinished turns never appear in history_page.
+    let _ = h.begin(&k, "agent", "pending-7", "pending").unwrap();
+
+    let mut collected = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0;
+    loop {
+        let page = h.history_page(&k, cursor, 3).unwrap();
+        assert_eq!(page.total, 7);
+        pages += 1;
+        let ids: Vec<String> = page.turns.iter().map(|t| t.request.clone()).collect();
+        collected.splice(0..0, ids);
+        if !page.has_more {
+            assert!(page.next_before.is_none());
+            break;
+        }
+        assert!(page.next_before.is_some());
+        cursor = page.next_before;
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(
+        collected,
+        [
+            "req-0", "req-1", "req-2", "req-3", "req-4", "req-5", "req-6"
+        ]
+    );
+
+    // Corrupting the oldest row must not affect loading only the newest tail page.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE turns SET images='[{}]' WHERE request='req-0'", [])
+        .unwrap();
+    let tail = h.history_page(&k, None, 3).unwrap();
+    assert_eq!(tail.total, 7);
+    assert!(tail.has_more);
+    assert_eq!(
+        tail.turns
+            .iter()
+            .map(|t| t.request.as_str())
+            .collect::<Vec<_>>(),
+        ["req-4", "req-5", "req-6"]
+    );
+    let zero = h.history_page(&k, None, 0).unwrap();
+    assert!(zero.turns.is_empty());
+    assert_eq!(zero.total, 7);
+    assert!(!zero.has_more);
+}
+
+#[test]
 fn summaries_include_only_scoped_completed_turns_without_decoding_media() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("sessions.sqlite");

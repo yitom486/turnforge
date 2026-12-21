@@ -158,6 +158,8 @@ type Streams = Arc<Mutex<HashMap<SessionId, LiveStream>>>;
 #[cfg(feature = "native-events")]
 type NativeHandler = Arc<dyn Fn(&Key, &str, NativeEvent<'_>) + Send + Sync>;
 
+type QueueClaim = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// One trust boundary, workspace and principal. Use a different group for every account.
 /// The profile must also identify the CLI, protocol, configuration and native storage.
 #[must_use = "drain all live turns, then disconnect"]
@@ -170,6 +172,7 @@ pub struct TrackedGroup<'a, S> {
     streams: Streams,
     #[cfg(feature = "native-events")]
     native_handler: Option<NativeHandler>,
+    claim: Option<QueueClaim>,
     binding: interactions::Binding,
     #[cfg(feature = "runtime-mcp")]
     mcp: mcp::Routes,
@@ -296,6 +299,7 @@ impl<'a, S: ExecutionStore + 'static> TrackedGroup<'a, S> {
             streams,
             #[cfg(feature = "native-events")]
             native_handler: None,
+            claim: None,
             binding: Default::default(),
             #[cfg(feature = "runtime-mcp")]
             mcp: Default::default(),
@@ -321,6 +325,13 @@ impl<'a, S: ExecutionStore + 'static> TrackedGroup<'a, S> {
     /// Use the same receipt annotation as Agent::with_stop_note. Live text is unchanged.
     pub fn with_stop_note(mut self, note: fn(Stop) -> String) -> Self {
         self.note = note;
+        self
+    }
+
+    /// Deliver the actual text of an atomically claimed queue head before attaching or prompting.
+    /// No callback on a mismatch, direct send, or replay. This is not delivery confirmation.
+    pub fn with_queue_claim(mut self, claimed: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.claim = Some(Arc::new(claimed));
         self
     }
 
@@ -594,6 +605,9 @@ impl<'a, S: ExecutionStore + 'static> TrackedGroup<'a, S> {
         if claim.request != expected {
             self.ledger.borrow_mut().cancel_open(&claim.ticket)?;
             return Err(Error::QueueChanged);
+        }
+        if let Some(claimed) = &self.claim {
+            claimed(&claim.input);
         }
         let start = Start::Ready {
             ticket: claim.ticket,

@@ -165,6 +165,10 @@ assert!(db.history(&main)?.is_empty());
 # Ok::<(), turnforge::Error>(())
 ```
 
+SQLite v11 为已完成问答添加独立的 `turn_parts` 表。原有 `Turn`、`history`、`history_page` 和全文检索保持纯问答语义。桌面执行入口可用 `Agent::with_history_parts()` 启用结构化记录，或用 `Agent::with_summary` 同时订阅公开摘要。启用后由该入口接管原生细节回调。历史读取使用 `Harness::turn_parts(&key, &requests)`，仅返回该会话中匹配的已完成记录。自定义存储可实现 `ExecutionStore::complete_with_parts` 和 `ConversationStore::turn_parts`，默认沿用纯文本回执。不要将摘要和相对路径发送给只读观察者。
+
+实现 `HistorySearchStore` 的存储可通过 `Harness::search_history(workspace, principal, channel, query)` 查询已完成问答。每个匹配会话只返回首次命中的提问、回复和从 1 起算的已完成轮次序号。SQLite v10 在升级事务内从完成记录构建 FTS5 trigram 外部内容索引，并由触发器同步后续变更。查询按字面文本匹配，一两个字符时在指定范围内逐行匹配。旧版无法读取升级后的数据库，升级前应保留备份。
+
 `history` 只返回该会话的完整问答，`list` 只列出指定用户和通道内有完整问答的会话。主聊天不会自动获得专题历史。跨会话检索、长期学习记忆、工具授权和资料归属由应用决定。数据库含明文消息和内部票据，宿主应使用私有目录并限制访问。不要向终端用户、模型或远程客户端开放数据库、票据或运行配置。
 
 ## 调用与故障恢复

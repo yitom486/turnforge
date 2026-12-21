@@ -87,6 +87,19 @@ impl<S: ExecutionStore> Harness<S> {
         self.store.complete(ticket, output)
     }
 
+    /// Commit the final reply together with the owner's typed display records.
+    pub fn complete_with_parts(
+        &mut self,
+        ticket: &Ticket,
+        output: &str,
+        parts: &crate::TurnParts,
+    ) -> Result<()> {
+        if output.trim().is_empty() {
+            return Err(Error::Invalid);
+        }
+        self.store.complete_with_parts(ticket, output, parts)
+    }
+
     /// Only pass final observations from the owner of a bound ticket.
     pub fn settle_turn(
         &mut self,
@@ -176,9 +189,35 @@ impl<S: ConversationStore> Harness<S> {
         self.store.unfinished(workspace, principal, channel)
     }
 
+    /// Get structured history for the requested page. Legacy receipts have no entry.
+    pub fn turn_parts(
+        &self,
+        key: &Key,
+        requests: &[&str],
+    ) -> Result<std::collections::HashMap<String, crate::TurnParts>> {
+        validate(&key.parts())?;
+        validate(requests)?;
+        if requests.is_empty() {
+            return Ok(Default::default());
+        }
+        self.store.turn_parts(key, requests)
+    }
+
     pub fn history(&self, key: &Key) -> Result<Vec<Turn>> {
         validate(&key.parts())?;
         self.store.history(key)
+    }
+
+    /// Read up to `limit` completed turns strictly older than `before` (or from the
+    /// newest tail when `before` is `None`), returned in chronological order.
+    pub fn history_page(
+        &self,
+        key: &Key,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<crate::HistoryPage> {
+        validate(&key.parts())?;
+        self.store.history_page(key, before, limit)
     }
 
     pub fn list(&self, workspace: &str, principal: &str, channel: Channel) -> Result<Vec<String>> {
@@ -189,6 +228,21 @@ impl<S: ConversationStore> Harness<S> {
     pub fn turn_counts(&self, key: &Key) -> Result<TurnCounts> {
         validate(&key.parts())?;
         self.store.turn_counts(key)
+    }
+}
+
+impl<S: crate::ports::HistorySearchStore> Harness<S> {
+    /// Literal substring lookup scoped to a single owner and channel.
+    pub fn search_history(
+        &self,
+        workspace: &str,
+        principal: &str,
+        channel: Channel,
+        query: &str,
+    ) -> Result<Vec<crate::HistoryHit>> {
+        validate(&[workspace, principal, query])?;
+        self.store
+            .search_history(workspace, principal, channel, query)
     }
 }
 

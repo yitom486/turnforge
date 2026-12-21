@@ -1,5 +1,6 @@
 mod evidence;
 mod images;
+mod search;
 use super::{SqliteStore, changed, transaction};
 use crate::{
     Channel, Claim, Error, Key, Pending, Result, Start, State, Ticket, Turn, TurnCounts,
@@ -143,6 +144,29 @@ impl ExecutionStore for SqliteStore {
             "UPDATE turns SET phase='done',output=? WHERE ticket=? AND phase='sent'",
             params![output, ticket.0],
         )?)
+    }
+
+    fn complete_with_parts(
+        &mut self,
+        ticket: &Ticket,
+        output: &str,
+        parts: &crate::TurnParts,
+    ) -> Result<()> {
+        if parts.items.is_empty() && parts.files.is_none() && !parts.truncated {
+            return self.complete(ticket, output);
+        }
+        let body = serde_json::to_string(parts).map_err(|_| Error::Invalid)?;
+        let tx = transaction(&mut self.0)?;
+        let seq=tx.query_row(
+            "UPDATE turns SET phase='done',output=? WHERE ticket=? AND phase='sent' RETURNING seq",
+            params![output,ticket.0],|r|r.get::<_,i64>(0)
+        ).optional()?.ok_or(Error::Stale)?;
+        changed(tx.execute(
+            "INSERT INTO turn_parts(turn,body) VALUES(?,?)",
+            params![seq, body],
+        )?)?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn cancel_open(&mut self, ticket: &Ticket) -> Result<()> {
@@ -336,6 +360,31 @@ impl ConversationStore for SqliteStore {
         Ok(result)
     }
 
+    fn turn_parts(
+        &self,
+        key: &Key,
+        requests: &[&str],
+    ) -> Result<std::collections::HashMap<String, crate::TurnParts>> {
+        let [workspace, principal, channel, name] = key.parts();
+        let ids = serde_json::to_string(requests).map_err(|_| Error::Invalid)?;
+        let mut stmt = self.0.prepare(
+            "SELECT t.request,p.body FROM sessions s CROSS JOIN json_each(?5) wanted
+             JOIN turns t ON t.session=s.id AND t.request=wanted.value
+             JOIN turn_parts p ON p.turn=t.seq WHERE s.workspace=?1 AND s.principal=?2
+             AND s.channel=?3 AND s.name=?4 AND t.phase='done'",
+        )?;
+        let mut rows = stmt.query(params![workspace, principal, channel, name, ids])?;
+        let mut result = std::collections::HashMap::new();
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(1)?;
+            // A corrupt or future display record must never make the transcript unreadable.
+            if let Ok(parts) = serde_json::from_str(&body) {
+                result.insert(row.get(0)?, parts);
+            }
+        }
+        Ok(result)
+    }
+
     fn history(&self, key: &Key) -> Result<Vec<Turn>> {
         let mut stmt = self.0.prepare(
             "SELECT request,input,output,images FROM turns t JOIN sessions s ON s.id=t.session
@@ -361,6 +410,81 @@ impl ConversationStore for SqliteStore {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn history_page(
+        &self,
+        key: &Key,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<crate::HistoryPage> {
+        let total_i64: i64 = self.0.query_row(
+            "SELECT count(*) FROM turns t JOIN sessions s ON s.id=t.session
+             WHERE s.workspace=? AND s.principal=? AND s.channel=? AND s.name=? AND t.phase='done'",
+            key.parts(),
+            |r| r.get(0),
+        )?;
+        let total = usize::try_from(total_i64.max(0)).unwrap_or(0);
+        if limit == 0 || total == 0 {
+            return Ok(crate::HistoryPage {
+                turns: Vec::new(),
+                total,
+                next_before: None,
+                has_more: false,
+            });
+        }
+        let fetch = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+        let [workspace, principal, channel, name] = key.parts();
+        let mut stmt = self.0.prepare(
+            "SELECT t.seq,t.request,t.input,t.output,t.images
+             FROM turns t JOIN sessions s ON s.id=t.session
+             WHERE s.workspace=?1 AND s.principal=?2 AND s.channel=?3 AND s.name=?4
+               AND t.phase='done' AND (?5 IS NULL OR t.seq < ?5)
+             ORDER BY t.seq DESC LIMIT ?6",
+        )?;
+        let mut rows: Vec<(i64, Turn)> = stmt
+            .query_map(
+                params![workspace, principal, channel, name, before, fetch],
+                |r| {
+                    let media: Vec<crate::ImageRef> = serde_json::from_str(&r.get::<_, String>(4)?)
+                        .map_err(|err| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                4,
+                                rusqlite::types::Type::Text,
+                                Box::new(err),
+                            )
+                        })?;
+                    let (audio, images) = media.into_iter().partition(crate::ImageRef::is_audio);
+                    Ok((
+                        r.get(0)?,
+                        Turn {
+                            images,
+                            audio,
+                            request: r.get(1)?,
+                            input: r.get(2)?,
+                            output: r.get(3)?,
+                        },
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        let has_more = rows.len() > limit;
+        if has_more {
+            rows.truncate(limit);
+        }
+        rows.reverse();
+        let next_before = if has_more {
+            rows.first().map(|(seq, _)| *seq)
+        } else {
+            None
+        };
+        let turns = rows.into_iter().map(|(_, turn)| turn).collect();
+        Ok(crate::HistoryPage {
+            turns,
+            total,
+            next_before,
+            has_more,
+        })
     }
 
     fn list(&self, workspace: &str, principal: &str, channel: Channel) -> Result<Vec<String>> {

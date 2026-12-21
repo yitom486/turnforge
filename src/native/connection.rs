@@ -1,34 +1,239 @@
-use super::*;
+use super::{
+    interaction::{Callbacks, RouterGuard, TurnRouter, apply_direct_acp, apply_direct_codex},
+    *,
+};
 use crate::{UsageScope, UsageSnapshot};
 use acp_client::adapters::events::{SessionEvent, Subscription};
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
-enum Connection {
+pub(super) enum RawConnection {
     Codex(Box<codex::Conversation>, bool),
     Acp(Box<stdio::Connection>),
 }
+
+impl RawConnection {
+    pub(super) fn native_id(&self) -> &str {
+        match self {
+            Self::Codex(c, _) => &c.opened().id,
+            Self::Acp(c) => &c.opened().id,
+        }
+    }
+
+    pub(super) fn is_live(&mut self) -> bool {
+        match self {
+            Self::Codex(c, _) => c.is_live(),
+            Self::Acp(c) => c.is_live(),
+        }
+    }
+
+    pub(super) async fn disconnect(self) -> Result<(), ClientError> {
+        match self {
+            Self::Codex(c, _) => c.disconnect().await,
+            Self::Acp(c) => c.disconnect().await,
+        }
+    }
+}
+
+pub(super) struct WarmConnection {
+    pub conn: RawConnection,
+    pub fingerprint: [u8; 32],
+    pub router: Arc<TurnRouter>,
+}
+
+impl WarmConnection {
+    pub(super) async fn disconnect(self) -> Result<(), ClientError> {
+        self.conn.disconnect().await
+    }
+}
+
+pub(super) struct PoolLease {
+    pub warm: Rc<RefCell<Option<WarmConnection>>>,
+    pub fingerprint: [u8; 32],
+    pub router: Arc<TurnRouter>,
+    pub _guard: RouterGuard,
+    pub keep_alive: Arc<AtomicBool>,
+    pub reused: bool,
+}
+
+#[derive(Clone, Copy)]
+enum RunState {
+    NotRun,
+    Completed,
+    ConfirmedCancel,
+    Uncertain,
+}
+
 pub(super) struct Session {
-    connection: Connection,
+    capture: Option<history::Capture>,
+    connection: Option<RawConnection>,
     shared: Rc<Shared>,
     steer: Option<codex::SteeringReceiver>,
+    lease: Option<PoolLease>,
+    run_state: RunState,
 }
-pub(super) async fn open(
+
+pub(super) async fn open_one_shot(
     launch: Launch,
+    callbacks: Callbacks,
     cwd: &Path,
     mode: OpenMode<'_>,
     steer: Option<codex::SteeringReceiver>,
     shared: Rc<Shared>,
 ) -> Result<Session, Error> {
-    let connection = match launch {
+    let capture = callbacks.capture.clone();
+    let connection = open_raw(
+        launch,
+        CallbackInstall::Direct(callbacks),
+        cwd,
+        mode,
+        &shared,
+    )
+    .await?;
+    Ok(Session {
+        capture,
+        connection: Some(connection),
+        shared,
+        steer,
+        lease: None,
+        run_state: RunState::NotRun,
+    })
+}
+
+pub(super) async fn open_pooled(
+    pool: &pool::PoolContext,
+    launch: Launch,
+    callbacks: Callbacks,
+    cwd: &Path,
+    mode: OpenMode<'_>,
+    steer: Option<codex::SteeringReceiver>,
+    shared: Rc<Shared>,
+) -> Result<Session, Error> {
+    let capture = callbacks.capture.clone();
+    let expected_resume = match mode {
+        OpenMode::RestoreOnly(id) | OpenMode::RestoreOrCreate(id) => Some(id),
+        OpenMode::New => None,
+    };
+
+    let existing = pool.warm.borrow_mut().take();
+    if let Some(mut warm) = existing {
+        let compatible = expected_resume == Some(warm.conn.native_id())
+            && warm.fingerprint == pool.fingerprint
+            && warm.conn.is_live();
+        if compatible {
+            pool.note_hit();
+            let guard = warm.router.bind(callbacks);
+            match prepare_warm(&mut warm.conn, launch, &shared).await {
+                Ok(()) => {
+                    let lease = pool.lease(warm.router, guard, true);
+                    return Ok(Session {
+                        capture,
+                        connection: Some(warm.conn),
+                        shared,
+                        steer,
+                        lease: Some(lease),
+                        run_state: RunState::NotRun,
+                    });
+                }
+                Err(error) => {
+                    drop(guard);
+                    if warm.conn.is_live() {
+                        *pool.warm.borrow_mut() = Some(warm);
+                    } else {
+                        let _ = warm.disconnect().await;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        // Incompatible config, different session ID, or dead idle process:
+        // disconnect completely before spawning a replacement child.
+        let _ = warm.disconnect().await;
+    }
+
+    pool.note_miss();
+    let router = Arc::new(TurnRouter::default());
+    let has_interactions = callbacks.interactions.is_some();
+    let review_codex = callbacks.review_codex;
+    let guard = router.bind(callbacks);
+    let connection = open_raw(
+        launch,
+        CallbackInstall::Pooled {
+            router: router.clone(),
+            has_interactions,
+            review_codex,
+        },
+        cwd,
+        mode,
+        &shared,
+    )
+    .await?;
+    let lease = pool.lease(router, guard, false);
+    Ok(Session {
+        capture,
+        connection: Some(connection),
+        shared,
+        steer,
+        lease: Some(lease),
+        run_state: RunState::NotRun,
+    })
+}
+
+enum CallbackInstall {
+    Direct(Callbacks),
+    Pooled {
+        router: Arc<TurnRouter>,
+        has_interactions: bool,
+        review_codex: bool,
+    },
+}
+
+async fn open_raw(
+    launch: Launch,
+    install: CallbackInstall,
+    cwd: &Path,
+    mode: OpenMode<'_>,
+    shared: &Rc<Shared>,
+) -> Result<RawConnection, Error> {
+    match launch {
         Launch::Acp(setup) => {
             let AcpSetup {
                 dialect,
                 config,
                 options,
                 settings,
-                tools,
             } = *setup;
             let services = stdio::ClientServices::default().dialect(dialect);
+            let services = match &install {
+                CallbackInstall::Direct(c) if c.capture.is_some() => {
+                    let capture = c.capture.clone();
+                    history::Capture::acp(services, move || capture.clone())
+                }
+                CallbackInstall::Pooled { router, .. } if router.capture().is_some() => {
+                    let router = router.clone();
+                    history::Capture::acp(services, move || router.capture())
+                }
+                _ => services,
+            };
+            let (options, tool_install) = match install {
+                CallbackInstall::Direct(callbacks) => {
+                    let options = apply_direct_acp(options, &callbacks);
+                    (options, AcpToolInstall::Direct(callbacks.tools))
+                }
+                CallbackInstall::Pooled {
+                    router,
+                    has_interactions,
+                    ..
+                } => {
+                    let options = router.install_acp(options, has_interactions);
+                    (options, AcpToolInstall::Router(router))
+                }
+            };
             let mut chat =
                 stdio::Connection::open_with_services(config, cwd, mode, options, None, services)
                     .await?;
@@ -41,8 +246,14 @@ pub(super) async fn open(
                         let caps = c.prompt_capabilities();
                         media.check(Some(caps.image), Some(caps.audio))?;
                     }
-                    if let Some(tools) = tools {
-                        c.on_tool_event(move |event| tools(event.into()));
+                    match tool_install {
+                        AcpToolInstall::Direct(Some(tools)) => {
+                            c.on_tool_event(move |event| tools(event.into()));
+                        }
+                        AcpToolInstall::Direct(None) => {}
+                        AcpToolInstall::Router(router) => {
+                            c.on_tool_event(move |event| router.emit_acp_tool(event));
+                        }
                     }
                     Ok(())
                 })
@@ -51,11 +262,19 @@ pub(super) async fn open(
                 chat.disconnect().await?;
                 return Err(error.into());
             }
-            Connection::Acp(Box::new(chat))
+            Ok(RawConnection::Acp(Box::new(chat)))
         }
         Launch::Codex(config) => {
+            let config = match install {
+                CallbackInstall::Direct(callbacks) => apply_direct_codex(*config, callbacks),
+                CallbackInstall::Pooled {
+                    router,
+                    has_interactions,
+                    review_codex,
+                } => router.install_codex(*config, has_interactions, review_codex),
+            };
             let (model, effort) = (config.model.clone(), config.effort.clone());
-            let mut chat = codex::Conversation::open(*config, cwd, mode).await?;
+            let mut chat = codex::Conversation::open(config, cwd, mode).await?;
             let selection = async {
                 if let Some(model) = model.as_deref() {
                     if chat
@@ -84,38 +303,110 @@ pub(super) async fn open(
                 return Err(error.into());
             }
             shared.model.set(Some(chat.model().to_owned()));
-            Connection::Codex(Box::new(chat), model.is_some())
+            Ok(RawConnection::Codex(Box::new(chat), model.is_some()))
         }
-    };
-    Ok(Session {
-        connection,
-        shared,
-        steer,
-    })
+    }
+}
+
+enum AcpToolInstall {
+    Direct(Option<interaction::ToolSink>),
+    Router(Arc<TurnRouter>),
+}
+
+async fn prepare_warm(
+    conn: &mut RawConnection,
+    launch: Launch,
+    shared: &Rc<Shared>,
+) -> Result<(), Error> {
+    match (conn, launch) {
+        (RawConnection::Codex(chat, verify), Launch::Codex(config)) => {
+            *verify = config.model.is_some();
+            if let Some(media) = &shared.media {
+                let caps = chat.input_modalities().await?;
+                media.check(caps.image, caps.audio)?;
+            }
+            shared.model.set(Some(chat.model().to_owned()));
+            Ok(())
+        }
+        (RawConnection::Acp(chat), Launch::Acp(setup)) => {
+            chat.run(async |c| {
+                for option in setup.settings {
+                    if !option.is_applied(c) {
+                        option.apply(c).await?;
+                    }
+                }
+                if let Some(media) = &shared.media {
+                    let caps = c.prompt_capabilities();
+                    media.check(Some(caps.image), Some(caps.audio))?;
+                }
+                Ok(())
+            })
+            .await?;
+            Ok(())
+        }
+        _ => Err(ClientError::Configuration.into()),
+    }
 }
 
 impl ports::Session for Session {
     type Error = Error;
     fn id(&self) -> &str {
-        match &self.connection {
-            Connection::Codex(c, _) => &c.opened().id,
-            Connection::Acp(c) => &c.opened().id,
-        }
+        self.connection.as_ref().expect("live session").native_id()
     }
     fn run(&mut self, input: &str) -> Result<String, Error> {
         let start = std::time::Instant::now();
         let result = self.execute(input);
+        self.run_state = match &result {
+            Ok(_) => RunState::Completed,
+            Err(Error::Client(ClientError::Cancelled)) => RunState::ConfirmedCancel,
+            Err(_) => RunState::Uncertain,
+        };
         self.shared
             .meter
             .borrow_mut()
             .finish(start.elapsed(), self.shared.usage.get());
         result
     }
-    fn close(self) -> Result<(), Error> {
-        match self.connection {
-            Connection::Codex(c, _) => self.shared.io.block_on(c.disconnect())?,
-            Connection::Acp(c) => self.shared.io.block_on(c.disconnect())?,
+    fn take_parts(&mut self) -> crate::TurnParts {
+        self.capture
+            .take()
+            .map_or_else(Default::default, |s| s.take())
+    }
+    fn close(mut self) -> Result<(), Error> {
+        let Some(mut conn) = self.connection.take() else {
+            return Ok(());
+        };
+        let Some(lease) = self.lease.take() else {
+            self.shared.io.block_on(conn.disconnect())?;
+            return Ok(());
+        };
+        let PoolLease {
+            warm,
+            fingerprint,
+            router,
+            _guard,
+            keep_alive,
+            reused,
+        } = lease;
+        // Detach per-turn callbacks before parking or disconnecting.
+        drop(_guard);
+        let reusable_outcome = match self.run_state {
+            RunState::Completed | RunState::ConfirmedCancel => true,
+            RunState::NotRun => reused,
+            RunState::Uncertain => false,
+        };
+        if reusable_outcome
+            && keep_alive.load(Ordering::Acquire)
+            && self.shared.io.block_on(async { conn.is_live() })
+        {
+            *warm.borrow_mut() = Some(WarmConnection {
+                conn,
+                fingerprint,
+                router,
+            });
+            return Ok(());
         }
+        self.shared.io.block_on(pool::disconnect_raw(conn))?;
         Ok(())
     }
 }
@@ -133,8 +424,8 @@ impl Session {
             output.push_str(text);
             (self.shared.emit)(text);
         };
-        let reason = match &mut self.connection {
-            Connection::Codex(chat, verify) => {
+        let reason = match self.connection.as_mut().expect("live session") {
+            RawConnection::Codex(chat, verify) => {
                 if let Some(media) = &self.shared.media {
                     let blocks = media.take(input)?;
                     self.shared.io.block_on(self.shared.observe(
@@ -180,7 +471,7 @@ impl Session {
                 }
                 stdio::StopReason::EndTurn
             }
-            Connection::Acp(connection) => {
+            RawConnection::Acp(connection) => {
                 self.shared.io.block_on(connection.run(async |chat| {
                     let blocks = match &self.shared.media {
                         Some(media) => media.take(input)?,

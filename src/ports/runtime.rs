@@ -28,5 +28,9 @@ pub trait Session {
     fn id(&self) -> &str;
     /// Return success only for complete replies. Never retry an uncertain send.
     fn run(&mut self, input: &str) -> Result<String, Self::Error>;
+    /// Collected only on a successful run. The receipt still requires a successful close.
+    fn take_parts(&mut self) -> crate::TurnParts {
+        crate::TurnParts::default()
+    }
     fn close(self) -> Result<(), Self::Error>;
 }

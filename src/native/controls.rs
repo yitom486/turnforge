@@ -13,7 +13,6 @@ pub(super) struct AcpSetup {
     pub config: stdio::AcpAgentConfig,
     pub options: stdio::SessionOptions,
     pub settings: Vec<Setting>,
-    pub tools: Option<Box<dyn Fn(ToolEvent) + Send + Sync>>,
 }
 
 impl Agent {
@@ -46,17 +45,7 @@ impl Agent {
     /// Per-job callback. Replaces any earlier tool callback in the native config.
     /// Keep it nonblocking. No command text, outputs, arguments or patch bodies.
     pub fn with_tool_events(mut self, send: impl Fn(ToolEvent) + Send + Sync + 'static) -> Self {
-        self.launch = match self.launch {
-            Launch::Acp(mut a) => {
-                a.tools = Some(Box::new(send));
-                Launch::Acp(a)
-            }
-            Launch::Codex(c) => Launch::Codex(Box::new(c.with_tool_events(move |e| {
-                if let Some(event) = ToolEvent::codex(e) {
-                    send(event)
-                }
-            }))),
-        };
+        self.callbacks.tools = Some(std::sync::Arc::new(send));
         self
     }
 }
@@ -67,6 +56,27 @@ pub enum Setting {
     Toggle(String, bool),
 }
 impl Setting {
+    pub(super) fn is_applied(&self, c: &stdio::Conversation) -> bool {
+        use stdio::SessionConfigKind as Kind;
+        match self {
+            Self::Mode(m) => c
+                .session_modes()
+                .is_some_and(|modes| modes.current_mode_id.0.as_ref() == m),
+            Self::Select(k, v) => c
+                .config_options()
+                .iter()
+                .find(|o| o.id.0.as_ref() == k)
+                .is_some_and(
+                    |o| matches!(&o.kind, Kind::Select(s) if s.current_value.0.as_ref() == v),
+                ),
+            Self::Toggle(k, v) => c
+                .config_options()
+                .iter()
+                .find(|o| o.id.0.as_ref() == k)
+                .is_some_and(|o| matches!(&o.kind, Kind::Boolean(b) if b.current_value == *v)),
+        }
+    }
+
     pub(super) async fn apply(self, c: &mut stdio::Conversation) -> Result<(), ClientError> {
         use stdio::SessionConfigOptionValue as Value;
         match self {
@@ -137,7 +147,7 @@ impl From<stdio::ToolEvent> for ToolEvent {
     }
 }
 impl ToolEvent {
-    fn codex(e: codex::ToolEvent) -> Option<Self> {
+    pub(super) fn codex(e: codex::ToolEvent) -> Option<Self> {
         use codex::ToolActivity as A;
         let mut event = Self {
             id: e.item_id,

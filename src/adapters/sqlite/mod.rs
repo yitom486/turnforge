@@ -8,7 +8,7 @@ mod workflow;
 
 pub struct SqliteStore(Connection);
 const APPLICATION_ID: i32 = 0x41474831;
-const SCHEMA_VERSION: i32 = 9;
+const SCHEMA_VERSION: i32 = 11;
 
 fn transaction(db: &mut Connection) -> Result<rusqlite::Transaction<'_>> {
     Ok(db.transaction_with_behavior(TransactionBehavior::Immediate)?)
@@ -65,6 +65,12 @@ impl SqliteStore {
         }
         if version < 9 {
             tx.execute_batch(include_str!("../../migrations/009.sql"))?;
+        }
+        if version < 10 {
+            tx.execute_batch(include_str!("../../migrations/010.sql"))?;
+        }
+        if version < 11 {
+            tx.execute_batch(include_str!("../../migrations/011.sql"))?;
         }
         tx.commit()?;
         Ok(Self(db))

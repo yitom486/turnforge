@@ -2,7 +2,7 @@
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
     Main,
@@ -19,7 +19,7 @@ impl Channel {
 }
 
 /// Application-assigned logical identity, never inferred from the message text.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Key {
     pub(crate) workspace: String,
@@ -100,6 +100,25 @@ pub struct Turn {
     pub request: String,
     pub input: String,
     pub output: String,
+}
+
+/// First completed turn matching a literal query in a conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryHit {
+    pub name: String,
+    /// One-based ordinal among completed turns, including those outside the loaded page.
+    pub ordinal: usize,
+    pub input: String,
+    pub output: String,
+}
+
+/// Chronologically ordered slice of completed turns returned by [`crate::Harness::history_page`].
+#[derive(Debug, Default, Serialize)]
+pub struct HistoryPage {
+    pub turns: Vec<Turn>,
+    pub total: usize,
+    pub next_before: Option<i64>,
+    pub has_more: bool,
 }
 
 pub(crate) fn validate(ids: &[&str]) -> Result<()> {

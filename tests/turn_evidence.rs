@@ -89,7 +89,7 @@ fn final_observations_reopen_without_ambiguous_retries() {
         assert_eq!(
             conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            9
+            11
         );
     }
 }
@@ -233,7 +233,7 @@ fn native_checkpoint_is_scoped_immutable_and_removed_by_legacy_resolution() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        9
+        11
     );
 }
 
