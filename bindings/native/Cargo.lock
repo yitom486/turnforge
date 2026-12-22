@@ -5,12 +5,11 @@ version = 4
 [[package]]
 name = "acp-client"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc8c11ac8603b1ddf09d8a84548acf5811f088f0b1fe57b546f3469ecdd0cbac"
 dependencies = [
  "agent-client-protocol",
  "base64",
  "chrono",
+ "dunce",
  "futures-util",
  "http",
  "mime",
@@ -24,6 +23,7 @@ dependencies = [
  "url",
  "uuid",
  "which",
+ "windows",
 ]
 
 [[package]]
@@ -562,6 +562,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dyn-clone"

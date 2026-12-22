@@ -165,8 +165,8 @@ pub struct Unfinished {
     pub durable: bool,
 }
 
-/// Completed turns only. The preview is the first nonblank line of the
-/// first completed input, bounded to 96 Unicode scalar values.
+/// Completed turns only. The preview uses the cached agent title when
+/// available, falling back to the first completed input (up to 96 scalars).
 #[derive(Debug, PartialEq, Eq)]
 pub struct SessionSummary {
     pub name: String,

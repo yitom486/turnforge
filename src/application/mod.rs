@@ -298,3 +298,29 @@ impl<S: crate::ports::PendingTurnStore> Harness<S> {
             .pending_turns(workspace, principal, channel, profile)
     }
 }
+
+#[cfg(feature = "sqlite")]
+impl Harness<crate::SqliteStore> {
+    #[cfg(feature = "native")]
+    pub(crate) fn idle_thread(&self, key: &Key, profile: &str) -> Result<String> {
+        self.store.idle_thread(key, profile)
+    }
+
+    #[cfg(feature = "native")]
+    pub(crate) fn missing_title(&self, key: &Key, profile: &str) -> Result<Option<String>> {
+        self.store.missing_title(key, profile)
+    }
+
+    /// Store agent metadata separately from user labels and turn receipts.
+    /// Set replace only for a live update, never for a stale directory result.
+    pub fn cache_title(
+        &mut self,
+        key: &Key,
+        profile: &str,
+        thread: &str,
+        title: &str,
+        replace: bool,
+    ) -> Result<bool> {
+        self.store.cache_title(key, profile, thread, title, replace)
+    }
+}

@@ -33,26 +33,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: yitom486/acp-client-rs
-          ref: 29ad5a2b6eb1dfac901339d4d907d4cbbe86e2e4
-          path: fixtures
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: yitom486/acp-client-rs
-          ref: b5877b3a0dc07bb3ae637662745937718fb5c947
-          path: runtime-fixtures
+          ref: 87b90baaed73e67744f2fe3383aa1083bfeaf589
+          path: acp-client-rs
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - name: Build pinned desktop and runtime test peers
         run: |
-          cargo build --manifest-path ../fixtures/Cargo.toml --locked --features test-agent,codex --bin codex-test-server --bin acp-test-agent
-          cargo build --manifest-path ../runtime-fixtures/Cargo.toml --locked --features test-agent,runtimes --bin codex-test-server --bin runtime-test-agent
+          cargo build --manifest-path ../acp-client-rs/Cargo.toml --locked --features test-agent,runtimes --bin codex-test-server --bin acp-test-agent --bin runtime-test-agent
       - name: Check the public turnforge API
         env:
-          FORGEDESK_TEST_CODEX: ${{ github.workspace }}/fixtures/target/debug/codex-test-server${{ runner.os == 'Windows' && '.exe' || '' }}
-          TURNFORGE_RUNTIME_PEERS: ${{ github.workspace }}/runtime-fixtures/target/debug
+          FORGEDESK_TEST_CODEX: ${{ github.workspace }}/acp-client-rs/target/debug/codex-test-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          TURNFORGE_RUNTIME_PEERS: ${{ github.workspace }}/acp-client-rs/target/debug
         run: |
           cargo fmt --all --check
           features=native,chord,codex-reconcile,runtime-events,runtime-mcp,native-events

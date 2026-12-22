@@ -11,12 +11,14 @@ const MAX_ITEMS: usize = 256;
 const MAX_TEXT: usize = 64 * 1024;
 const MAX_PATHS: usize = 256;
 
+type TitleSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
 type SummarySink = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub(super) struct Capture {
     data: Arc<Mutex<Record>>,
     summary: Option<SummarySink>,
+    title: Option<TitleSink>,
 }
 
 #[derive(Default)]
@@ -32,6 +34,13 @@ struct Record {
 }
 
 impl Agent {
+    /// Receive a private, single-line ACP session title and native ID.
+    /// An empty title denotes a clear. Keep this callback nonblocking.
+    pub fn with_session_title(mut self, send: impl Fn(&str, &str) + Send + Sync + 'static) -> Self {
+        self.callbacks.capture.get_or_insert_default().title = Some(Arc::new(send));
+        self
+    }
+
     /// Opt in to structured completed history, replacing the native detail handler.
     /// Only published summaries, tool categories, outcomes and relative paths are stored.
     pub fn with_history_parts(mut self) -> Self {
@@ -84,7 +93,13 @@ impl Capture {
         current: impl Fn() -> Option<Self> + Send + Sync + Clone + 'static,
     ) -> stdio::ClientServices {
         let thoughts = current.clone();
+        let titles = current.clone();
         services
+            .on_session_title(move |id, title| {
+                if let Some(sink) = titles().and_then(|s| s.title) {
+                    sink(id, &super::controls::clean_title(title.unwrap_or_default()));
+                }
+            })
             .on_agent_thought(move |text| {
                 if let Some(s) = thoughts() {
                     s.summary("", 0, text)

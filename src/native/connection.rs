@@ -41,6 +41,9 @@ impl RawConnection {
 }
 
 pub(super) struct WarmConnection {
+    // A prepared session has never had a receipt or prompt. Only a New
+    // claim may adopt it. A bound thread always requires an exact native ID.
+    pub unbound: bool,
     pub conn: RawConnection,
     pub fingerprint: [u8; 32],
     pub router: Arc<TurnRouter>,
@@ -122,15 +125,17 @@ pub(super) async fn open_pooled(
 
     let existing = pool.warm.borrow_mut().take();
     if let Some(mut warm) = existing {
-        let compatible = expected_resume == Some(warm.conn.native_id())
-            && warm.fingerprint == pool.fingerprint
+        let compatible = match expected_resume {
+            None => warm.unbound,
+            Some(id) => !warm.unbound && warm.conn.native_id() == id,
+        } && warm.fingerprint == pool.fingerprint
             && warm.conn.is_live();
         if compatible {
             pool.note_hit();
             let guard = warm.router.bind(callbacks);
             match prepare_warm(&mut warm.conn, launch, &shared).await {
                 Ok(()) => {
-                    let lease = pool.lease(warm.router, guard, true);
+                    let lease = pool.lease(warm.router, guard, !warm.unbound);
                     return Ok(Session {
                         capture,
                         connection: Some(warm.conn),
@@ -193,6 +198,149 @@ enum CallbackInstall {
     },
 }
 
+async fn open_acp(
+    setup: AcpSetup,
+    install: CallbackInstall,
+    cwd: &Path,
+    mode: OpenMode<'_>,
+    media: Option<&input::Media>,
+) -> Result<RawConnection, Error> {
+    let AcpSetup {
+        dialect,
+        config,
+        options,
+        settings,
+    } = setup;
+    let services = stdio::ClientServices::default().dialect(dialect);
+    let services = match &install {
+        CallbackInstall::Direct(c) if c.capture.is_some() => {
+            let capture = c.capture.clone();
+            history::Capture::acp(services, move || capture.clone())
+        }
+        CallbackInstall::Pooled { router, .. } if router.capture().is_some() => {
+            let router = router.clone();
+            history::Capture::acp(services, move || router.capture())
+        }
+        _ => services,
+    };
+    let (options, tool_install) = match install {
+        CallbackInstall::Direct(callbacks) => {
+            let options = apply_direct_acp(options, &callbacks);
+            (options, AcpToolInstall::Direct(callbacks.tools))
+        }
+        CallbackInstall::Pooled {
+            router,
+            has_interactions,
+            ..
+        } => {
+            let options = router.install_acp(options, has_interactions);
+            (options, AcpToolInstall::Router(router))
+        }
+    };
+    let mut chat =
+        stdio::Connection::open_with_services(config, cwd, mode, options, None, services).await?;
+    let setup = chat
+        .run(async |c| {
+            c.apply_settings(settings).await?;
+            if let Some(media) = media {
+                let caps = c.prompt_capabilities();
+                media.check(Some(caps.image), Some(caps.audio))?;
+            }
+            match tool_install {
+                AcpToolInstall::Direct(Some(tools)) => {
+                    c.on_tool_event(move |event| tools(event.into()));
+                }
+                AcpToolInstall::Direct(None) => {}
+                AcpToolInstall::Router(router) => {
+                    c.on_tool_event(move |event| router.emit_acp_tool(event));
+                }
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = setup {
+        chat.disconnect().await?;
+        return Err(error.into());
+    }
+    Ok(RawConnection::Acp(Box::new(chat)))
+}
+
+pub(super) async fn prepare_acp(
+    setup: AcpSetup,
+    callbacks: Callbacks,
+    cwd: &Path,
+    thread: Option<&str>,
+    fingerprint: [u8; 32],
+    existing: Option<WarmConnection>,
+    warm: &RefCell<Option<WarmConnection>>,
+) -> Result<AcpControls, Error> {
+    let mut existing = existing;
+    if let Some(mut parked) = existing.take() {
+        let matches_binding = match thread {
+            Some(id) => !parked.unbound && parked.conn.native_id() == id,
+            None => parked.unbound,
+        };
+        if !matches_binding {
+            *warm.borrow_mut() = Some(parked);
+            return Err(ClientError::Configuration.into());
+        }
+        if parked.fingerprint == fingerprint && parked.conn.is_live() {
+            existing = Some(parked);
+        } else {
+            parked.disconnect().await?;
+        }
+    }
+    let mut setup = setup;
+    let changes = if existing.is_some() {
+        std::mem::take(&mut setup.settings)
+    } else {
+        vec![]
+    };
+    let mut parked = match existing {
+        Some(parked) => parked,
+        None => {
+            let router = Arc::new(TurnRouter::default());
+            let install = CallbackInstall::Pooled {
+                router: router.clone(),
+                has_interactions: callbacks.interactions.is_some(),
+                review_codex: false,
+            };
+            let guard = router.bind(callbacks);
+            let mode = thread.map_or(OpenMode::New, OpenMode::RestoreOnly);
+            let conn = open_acp(setup, install, cwd, mode, None).await?;
+            drop(guard);
+            WarmConnection {
+                conn,
+                router,
+                fingerprint,
+                unbound: thread.is_none(),
+            }
+        }
+    };
+    let RawConnection::Acp(chat) = &mut parked.conn else {
+        parked.disconnect().await?;
+        return Err(ClientError::Configuration.into());
+    };
+    let result = chat
+        .run(async |c| {
+            c.sync_settings(changes).await?;
+            match c
+                .wait_for_commands(std::time::Duration::from_millis(120))
+                .await
+            {
+                Ok(_) | Err(ClientError::TimedOut) => Ok(AcpControls::read(c)),
+                Err(e) => Err(e),
+            }
+        })
+        .await;
+    if result.is_ok() {
+        *warm.borrow_mut() = Some(parked);
+    } else {
+        parked.disconnect().await?;
+    }
+    Ok(result?)
+}
+
 async fn open_raw(
     launch: Launch,
     install: CallbackInstall,
@@ -201,69 +349,7 @@ async fn open_raw(
     shared: &Rc<Shared>,
 ) -> Result<RawConnection, Error> {
     match launch {
-        Launch::Acp(setup) => {
-            let AcpSetup {
-                dialect,
-                config,
-                options,
-                settings,
-            } = *setup;
-            let services = stdio::ClientServices::default().dialect(dialect);
-            let services = match &install {
-                CallbackInstall::Direct(c) if c.capture.is_some() => {
-                    let capture = c.capture.clone();
-                    history::Capture::acp(services, move || capture.clone())
-                }
-                CallbackInstall::Pooled { router, .. } if router.capture().is_some() => {
-                    let router = router.clone();
-                    history::Capture::acp(services, move || router.capture())
-                }
-                _ => services,
-            };
-            let (options, tool_install) = match install {
-                CallbackInstall::Direct(callbacks) => {
-                    let options = apply_direct_acp(options, &callbacks);
-                    (options, AcpToolInstall::Direct(callbacks.tools))
-                }
-                CallbackInstall::Pooled {
-                    router,
-                    has_interactions,
-                    ..
-                } => {
-                    let options = router.install_acp(options, has_interactions);
-                    (options, AcpToolInstall::Router(router))
-                }
-            };
-            let mut chat =
-                stdio::Connection::open_with_services(config, cwd, mode, options, None, services)
-                    .await?;
-            let setup = chat
-                .run(async |c| {
-                    for option in settings {
-                        option.apply(c).await?;
-                    }
-                    if let Some(media) = &shared.media {
-                        let caps = c.prompt_capabilities();
-                        media.check(Some(caps.image), Some(caps.audio))?;
-                    }
-                    match tool_install {
-                        AcpToolInstall::Direct(Some(tools)) => {
-                            c.on_tool_event(move |event| tools(event.into()));
-                        }
-                        AcpToolInstall::Direct(None) => {}
-                        AcpToolInstall::Router(router) => {
-                            c.on_tool_event(move |event| router.emit_acp_tool(event));
-                        }
-                    }
-                    Ok(())
-                })
-                .await;
-            if let Err(error) = setup {
-                chat.disconnect().await?;
-                return Err(error.into());
-            }
-            Ok(RawConnection::Acp(Box::new(chat)))
-        }
+        Launch::Acp(setup) => open_acp(*setup, install, cwd, mode, shared.media.as_ref()).await,
         Launch::Codex(config) => {
             let config = match install {
                 CallbackInstall::Direct(callbacks) => apply_direct_codex(*config, callbacks),
@@ -330,11 +416,7 @@ async fn prepare_warm(
         }
         (RawConnection::Acp(chat), Launch::Acp(setup)) => {
             chat.run(async |c| {
-                for option in setup.settings {
-                    if !option.is_applied(c) {
-                        option.apply(c).await?;
-                    }
-                }
+                c.sync_settings(setup.settings).await?;
                 if let Some(media) = &shared.media {
                     let caps = c.prompt_capabilities();
                     media.check(Some(caps.image), Some(caps.audio))?;
@@ -400,6 +482,7 @@ impl ports::Session for Session {
             && self.shared.io.block_on(async { conn.is_live() })
         {
             *warm.borrow_mut() = Some(WarmConnection {
+                unbound: false,
                 conn,
                 fingerprint,
                 router,

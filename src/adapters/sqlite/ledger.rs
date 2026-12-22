@@ -236,7 +236,8 @@ impl crate::ports::SessionSummaryStore for SqliteStore {
                 WHERE s.workspace=? AND s.principal=? AND s.channel=? AND t.phase='done'
                 GROUP BY s.id
              )
-             SELECT c.name, t.input, c.n, c.last_seq FROM completed c
+             SELECT c.name, COALESCE(NULLIF(a.title,''),t.input), c.n, c.last_seq FROM completed c
+             LEFT JOIN agent_titles a ON a.session=c.id
              JOIN turns t ON t.seq=c.first_seq ORDER BY c.last_seq DESC",
         )?;
         Ok(stmt
@@ -556,5 +557,63 @@ impl SqliteStore {
         };
         tx.commit()?;
         Ok(Some(claim))
+    }
+}
+
+impl SqliteStore {
+    #[cfg(feature = "native")]
+    pub(crate) fn idle_thread(&self, key: &Key, profile: &str) -> Result<String> {
+        let Some((id, Some(thread))) = session(&self.0, key, profile)? else {
+            return Err(Error::ThreadMismatch);
+        };
+        if self
+            .0
+            .prepare(
+                "SELECT 1 FROM turns WHERE session=? AND phase IN ('queued','opening','sent')",
+            )?
+            .exists([id])?
+        {
+            return Err(Error::Pending);
+        }
+        Ok(thread)
+    }
+
+    #[cfg(feature = "native")]
+    pub(crate) fn missing_title(&self, key: &Key, profile: &str) -> Result<Option<String>> {
+        let Some((id, thread)) = session(&self.0, key, profile)? else {
+            return Ok(None);
+        };
+        if self
+            .0
+            .prepare("SELECT 1 FROM agent_titles WHERE session=?")?
+            .exists([id])?
+        {
+            return Ok(None);
+        }
+        Ok(thread)
+    }
+
+    pub(crate) fn cache_title(
+        &mut self,
+        key: &Key,
+        profile: &str,
+        thread: &str,
+        title: &str,
+        replace: bool,
+    ) -> Result<bool> {
+        let tx = transaction(&mut self.0)?;
+        let Some((id, Some(bound))) = session(&tx, key, profile)? else {
+            return Err(Error::ThreadMismatch);
+        };
+        if bound != thread {
+            return Err(Error::ThreadMismatch);
+        }
+        let n = tx.execute(
+            "INSERT INTO agent_titles(session,title) VALUES(?1,?2)
+            ON CONFLICT(session) DO UPDATE SET title=excluded.title WHERE ?3",
+            params![id, title, replace],
+        )?;
+        tx.commit()?;
+        Ok(n == 1)
     }
 }

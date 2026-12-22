@@ -72,6 +72,14 @@ impl SqliteStore {
         if version < 11 {
             tx.execute_batch(include_str!("../../migrations/011.sql"))?;
         }
+        // An optional derived cache, independent of receipt/schema versions.
+        // A v11 database is still usable by clients without title support.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS agent_titles(
+            session INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            title TEXT NOT NULL
+        ) STRICT;",
+        )?;
         tx.commit()?;
         Ok(Self(db))
     }

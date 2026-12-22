@@ -282,8 +282,13 @@ impl SessionPool {
     }
 }
 
-type TurnWork =
-    Box<dyn FnOnce(&Rc<tokio::runtime::Runtime>, &Rc<RefCell<Option<WarmConnection>>>) + Send>;
+// Publish the result after the slot is idle, so an immediate send can
+// adopt the prepared connection instead of racing into one-shot fallback.
+type Publish = Box<dyn FnOnce()>;
+type TurnWork = Box<
+    dyn FnOnce(&Rc<tokio::runtime::Runtime>, &Rc<RefCell<Option<WarmConnection>>>) -> Publish
+        + Send,
+>;
 
 enum WorkerCmd {
     Run(TurnWork),
@@ -545,6 +550,181 @@ pub(super) fn fingerprint(
     Some(hash.finalize().into())
 }
 
+enum DispatchTarget {
+    Reuse {
+        tx: mpsc::UnboundedSender<WorkerCmd>,
+        keep_alive: Arc<AtomicBool>,
+    },
+    Spawn {
+        slot_id: u64,
+        rx: mpsc::UnboundedReceiver<WorkerCmd>,
+        keep_alive: Arc<AtomicBool>,
+        exited: Arc<ExitLatch>,
+    },
+    FallbackOneShot,
+}
+
+fn reserve(pool: &SessionPool, slot_key: &SlotKey, cwd: &Path) -> DispatchTarget {
+    let mut state = pool.inner.state.lock().unwrap();
+    if state.shutdown {
+        DispatchTarget::FallbackOneShot
+    } else if let Some(entry) = state.slots.get_mut(slot_key) {
+        if entry.busy || entry.tx.is_closed() {
+            DispatchTarget::FallbackOneShot
+        } else {
+            entry.busy = true;
+            entry.idle_since = None;
+            DispatchTarget::Reuse {
+                tx: entry.tx.clone(),
+                keep_alive: entry.keep_alive.clone(),
+            }
+        }
+    } else {
+        let slot_id = state.next_id;
+        state.next_id += 1;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let keep_alive = Arc::new(AtomicBool::new(true));
+        let exited = Arc::new(ExitLatch::new());
+        state.slots.insert(
+            slot_key.clone(),
+            SlotEntry {
+                id: slot_id,
+                cwd: cwd.to_owned(),
+                tx,
+                keep_alive: keep_alive.clone(),
+                busy: true,
+                warm_ready: false,
+                idle_since: None,
+                exited: exited.clone(),
+            },
+        );
+        DispatchTarget::Spawn {
+            slot_id,
+            rx,
+            keep_alive,
+            exited,
+        }
+    }
+}
+
+fn dispatch(
+    pool: &SessionPool,
+    slot_key: SlotKey,
+    target: DispatchTarget,
+    make_work: impl FnOnce(Arc<AtomicBool>) -> TurnWork,
+) -> Result<(), Error> {
+    match target {
+        DispatchTarget::Reuse { tx, keep_alive } => {
+            if tx.send(WorkerCmd::Run(make_work(keep_alive))).is_err() {
+                // Worker exited between check and send; report clean worker stop rather than
+                // losing the already-constructed channels (rare race only on concurrent drop).
+                return Err(Error::WorkerStopped);
+            }
+        }
+        DispatchTarget::Spawn {
+            slot_id,
+            rx,
+            keep_alive,
+            exited,
+        } => {
+            let first = make_work(keep_alive);
+            let pool_weak = Arc::downgrade(&pool.inner);
+            let idle_timeout = pool.inner.config.idle_timeout;
+            let worker_key = slot_key.clone();
+            let spawn = thread::Builder::new()
+                .name("turnforge-pool".into())
+                .spawn(move || {
+                    run_pool_worker(
+                        pool_weak,
+                        worker_key,
+                        slot_id,
+                        idle_timeout,
+                        rx,
+                        first,
+                        exited,
+                    );
+                });
+            if let Err(io_err) = spawn {
+                pool.inner.remove_on_exit(&slot_key, slot_id);
+                return Err(io_err.into());
+            }
+        }
+        DispatchTarget::FallbackOneShot => return Err(Error::WorkerStopped),
+    }
+
+    Ok(())
+}
+
+impl Agent {
+    /// Explicitly open or update an unbound ACP draft. Never prompts, restores,
+    /// writes a receipt, consumes queued work, or replaces a bound connection.
+    pub async fn prepare_acp(
+        self,
+        pool: &SessionPool,
+        key: Key,
+    ) -> Result<super::AcpControls, Error> {
+        self.load_acp_controls(pool, key, None).await
+    }
+
+    /// Read the controls of an idle, bound conversation. Never creates a
+    /// session, replays a prompt, changes options or claims a receipt.
+    #[cfg(feature = "sqlite")]
+    pub async fn restore_acp_controls(
+        self,
+        pool: &SessionPool,
+        key: Key,
+        db: &Path,
+    ) -> Result<super::AcpControls, Error> {
+        let Launch::Acp(setup) = &self.launch else {
+            return Err(ClientError::MethodNotFound.into());
+        };
+        if !setup.settings.is_empty() {
+            return Err(ClientError::Configuration.into());
+        }
+        let thread = Harness::open(db)?.idle_thread(&key, self.profile())?;
+        self.load_acp_controls(pool, key, Some(thread)).await
+    }
+
+    async fn load_acp_controls(
+        self,
+        pool: &SessionPool,
+        key: Key,
+        thread: Option<String>,
+    ) -> Result<super::AcpControls, Error> {
+        let cwd = PathBuf::from(key.parts()[0]);
+        if !cwd.is_absolute() {
+            return Err(ClientError::RelativeDirectory.into());
+        }
+        let fp = fingerprint(&self.launch, &self.profile, &cwd, &self.callbacks)
+            .filter(|_| pool.inner.config.max_idle > 0)
+            .ok_or(ClientError::Configuration)?;
+        let Launch::Acp(setup) = self.launch else {
+            return Err(ClientError::MethodNotFound.into());
+        };
+        let slot_key = (key, self.profile);
+        let target = reserve(pool, &slot_key, &cwd);
+        let (tx, rx) = oneshot::channel();
+        dispatch(pool, slot_key, target, |_| {
+            Box::new(move |io, warm| {
+                let existing = warm.borrow_mut().take();
+                let result = io.block_on(super::connection::prepare_acp(
+                    *setup,
+                    self.callbacks,
+                    &cwd,
+                    thread.as_deref(),
+                    fp,
+                    existing,
+                    warm,
+                ));
+                Box::new(move || {
+                    let _ = tx.send(result);
+                })
+            })
+        })?;
+        rx.await.map_err(|_| Error::WorkerStopped)?
+    }
+}
+
 pub(super) fn start_pooled<S: ExecutionStore>(
     agent: Agent,
     pool: &SessionPool,
@@ -567,63 +747,7 @@ pub(super) fn start_pooled<S: ExecutionStore>(
 
     let slot_key: SlotKey = (key.clone(), agent.profile.clone());
 
-    enum DispatchTarget {
-        Reuse {
-            tx: mpsc::UnboundedSender<WorkerCmd>,
-            keep_alive: Arc<AtomicBool>,
-        },
-        Spawn {
-            slot_id: u64,
-            rx: mpsc::UnboundedReceiver<WorkerCmd>,
-            keep_alive: Arc<AtomicBool>,
-            exited: Arc<ExitLatch>,
-        },
-        FallbackOneShot,
-    }
-
-    let target = {
-        let mut state = pool.inner.state.lock().unwrap();
-        if state.shutdown {
-            DispatchTarget::FallbackOneShot
-        } else if let Some(entry) = state.slots.get_mut(&slot_key) {
-            if entry.busy || entry.tx.is_closed() {
-                DispatchTarget::FallbackOneShot
-            } else {
-                entry.busy = true;
-                entry.idle_since = None;
-                DispatchTarget::Reuse {
-                    tx: entry.tx.clone(),
-                    keep_alive: entry.keep_alive.clone(),
-                }
-            }
-        } else {
-            let slot_id = state.next_id;
-            state.next_id += 1;
-            let (tx, rx) = mpsc::unbounded_channel();
-            let keep_alive = Arc::new(AtomicBool::new(true));
-            let exited = Arc::new(ExitLatch::new());
-            state.slots.insert(
-                slot_key.clone(),
-                SlotEntry {
-                    id: slot_id,
-                    cwd: cwd.clone(),
-                    tx,
-                    keep_alive: keep_alive.clone(),
-                    busy: true,
-                    warm_ready: false,
-                    idle_since: None,
-                    exited: exited.clone(),
-                },
-            );
-            DispatchTarget::Spawn {
-                slot_id,
-                rx,
-                keep_alive,
-                exited,
-            }
-        }
-    };
-
+    let target = reserve(pool, &slot_key, &cwd);
     if matches!(target, DispatchTarget::FallbackOneShot) {
         return agent.start(store, key, request, submission, emit);
     }
@@ -706,48 +830,13 @@ pub(super) fn start_pooled<S: ExecutionStore>(
             });
             #[cfg(feature = "chord")]
             worker.finish(&result);
-            let _ = tx_reply.send(result);
+            Box::new(move || {
+                let _ = tx_reply.send(result);
+            })
         })
     };
 
-    match target {
-        DispatchTarget::Reuse { tx, keep_alive } => {
-            if tx.send(WorkerCmd::Run(make_work(keep_alive))).is_err() {
-                // Worker exited between check and send; report clean worker stop rather than
-                // losing the already-constructed channels (rare race only on concurrent drop).
-                return Err(Error::WorkerStopped);
-            }
-        }
-        DispatchTarget::Spawn {
-            slot_id,
-            rx,
-            keep_alive,
-            exited,
-        } => {
-            let first = make_work(keep_alive);
-            let pool_weak = Arc::downgrade(&pool.inner);
-            let idle_timeout = pool.inner.config.idle_timeout;
-            let worker_key = slot_key.clone();
-            let spawn = thread::Builder::new()
-                .name("turnforge-pool".into())
-                .spawn(move || {
-                    run_pool_worker(
-                        pool_weak,
-                        worker_key,
-                        slot_id,
-                        idle_timeout,
-                        rx,
-                        first,
-                        exited,
-                    );
-                });
-            if let Err(io_err) = spawn {
-                pool.inner.remove_on_exit(&slot_key, slot_id);
-                return Err(io_err.into());
-            }
-        }
-        DispatchTarget::FallbackOneShot => unreachable!(),
-    }
+    dispatch(pool, slot_key, target, make_work)?;
 
     Ok(Job {
         #[cfg(feature = "chord")]
@@ -786,13 +875,14 @@ fn run_pool_worker(
     let mut next_work = Some(first);
 
     loop {
-        if let Some(work) = next_work.take() {
-            work(&io, &warm);
-        }
+        let publish = next_work.take().map(|work| work(&io, &warm));
         let has_warm = warm.borrow().is_some();
         let keep_waiting = pool
             .upgrade()
             .is_some_and(|p| p.finish_turn(&slot_key, slot_id, has_warm));
+        if let Some(publish) = publish {
+            publish();
+        }
         if !keep_waiting {
             break;
         }

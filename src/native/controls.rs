@@ -50,60 +50,7 @@ impl Agent {
     }
 }
 
-pub enum Setting {
-    Mode(String),
-    Select(String, String),
-    Toggle(String, bool),
-}
-impl Setting {
-    pub(super) fn is_applied(&self, c: &stdio::Conversation) -> bool {
-        use stdio::SessionConfigKind as Kind;
-        match self {
-            Self::Mode(m) => c
-                .session_modes()
-                .is_some_and(|modes| modes.current_mode_id.0.as_ref() == m),
-            Self::Select(k, v) => c
-                .config_options()
-                .iter()
-                .find(|o| o.id.0.as_ref() == k)
-                .is_some_and(
-                    |o| matches!(&o.kind, Kind::Select(s) if s.current_value.0.as_ref() == v),
-                ),
-            Self::Toggle(k, v) => c
-                .config_options()
-                .iter()
-                .find(|o| o.id.0.as_ref() == k)
-                .is_some_and(|o| matches!(&o.kind, Kind::Boolean(b) if b.current_value == *v)),
-        }
-    }
-
-    pub(super) async fn apply(self, c: &mut stdio::Conversation) -> Result<(), ClientError> {
-        use stdio::SessionConfigOptionValue as Value;
-        match self {
-            Self::Mode(m) => c.set_mode(&m).await,
-            Self::Select(k, v) => c.set_config_option(&k, Value::value_id(v)).await,
-            Self::Toggle(k, v) => c.set_config_option(&k, Value::boolean(v)).await,
-        }
-    }
-}
-
-/// The peer's final snapshot, including grouped options. None indicates the
-/// peer did not announce a command list. Treat fields as untrusted UI data.
-#[derive(Debug)]
-pub struct AcpControls {
-    pub options: Vec<stdio::SessionConfigOption>,
-    pub modes: Option<stdio::SessionModeState>,
-    pub commands: Option<Vec<stdio::AvailableCommand>>,
-}
-impl AcpControls {
-    pub(super) fn read(c: &stdio::Conversation) -> Self {
-        Self {
-            options: c.config_options().to_vec(),
-            modes: c.session_modes().cloned(),
-            commands: c.available_commands().map(<[_]>::to_vec),
-        }
-    }
-}
+pub use stdio::{AcpControls, Setting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolState {
@@ -181,5 +128,51 @@ impl ToolEvent {
         event.server = info.server;
         event.name = info.tool;
         Some(event)
+    }
+}
+
+pub(super) fn clean_title(value: &str) -> String {
+    value
+        .chars()
+        .take(256)
+        .map(|c| {
+            if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(feature = "sqlite")]
+impl Agent {
+    /// Fetch the title of one bound conversation. A cache hit uses no CLI.
+    /// Never create or restore a remote session while resolving a title.
+    pub async fn lookup_title(&self, db: &Path, key: &crate::Key) -> Result<Option<String>, Error> {
+        let Launch::Acp(a) = &self.launch else {
+            return Ok(None);
+        };
+        let Some(thread) = crate::Harness::open(db)?.missing_title(key, self.profile())? else {
+            return Ok(None);
+        };
+        let cwd = std::path::PathBuf::from(key.parts()[0]);
+        let mut limits = a.options.limits;
+        limits.setup = std::time::Duration::from_secs(6);
+        let Some(name) = stdio::session_title(a.config.clone(), &cwd, &thread, limits)
+            .await?
+            .map(|s| clean_title(&s))
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        if crate::Harness::open(db)?.cache_title(key, self.profile(), &thread, &name, false)? {
+            Ok(Some(name))
+        } else {
+            Ok(None)
+        }
     }
 }
