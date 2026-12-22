@@ -4,7 +4,9 @@ version = 4
 
 [[package]]
 name = "acp-client"
-version = "0.1.0"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2aba026b0fadad6817e32ce979e83532a41e07be4dda773730f8025742aefcb"
 dependencies = [
  "agent-client-protocol",
  "base64",
@@ -2007,7 +2009,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "turnforge"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "acp-client",
  "agent-client-protocol",
