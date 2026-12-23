@@ -457,6 +457,14 @@ pub(super) fn fingerprint(
         h.update((limits.text_bytes as u64).to_le_bytes());
     };
 
+    let environment = match launch {
+        Launch::Codex(config) => &config.environment,
+        Launch::Acp(setup) => setup.config.environment(),
+    };
+    for (key, value) in environment {
+        feed_bytes(&mut hash, 0x03, key.as_bytes());
+        feed_bytes(&mut hash, 0x04, value.as_bytes());
+    }
     feed_bytes(&mut hash, 0x01, profile.as_bytes());
     feed_bytes(&mut hash, 0x02, cwd.as_os_str().as_encoded_bytes());
     hash.update([

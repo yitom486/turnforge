@@ -8,10 +8,10 @@ Rust 应用只需声明 `turnforge`。原生 CLI 连接、目录和会话组由 
 
 ```toml
 [dependencies]
-turnforge = { version = "0.1.6", features = ["native", "chord"] }
+turnforge = { version = "0.1.7", features = ["native", "chord"] }
 ```
 
-相邻工作区联调时将 `version = "0.1.6"` 换成 `path = "../turnforge"`。应用无需直接依赖 acp-client 或 ACP SDK。`turnforge::native` 提供独立轮次与引擎扩展，`turnforge::runtime` 提供目录和会话组，`turnforge::tracked` 将长连接接入 Durable 与 Telemetry。
+相邻工作区联调时将 `version = "0.1.7"` 换成 `path = "../turnforge"`。应用无需直接依赖 acp-client 或 ACP SDK。`turnforge::native` 提供独立轮次与引擎扩展，`turnforge::runtime` 提供目录和会话组，`turnforge::tracked` 将长连接接入 Durable 与 Telemetry。
 
 需要保留旧版接口的项目可以继续固定 Git 标签。
 

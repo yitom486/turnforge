@@ -153,6 +153,26 @@ impl Agent {
         })
     }
 
+    /// Override environment variables on this CLI child only. Values are not
+    /// part of the durable account identifier or the serialized turn history.
+    pub fn with_environment(
+        mut self,
+        vars: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self, Error> {
+        if vars.iter().any(|(name, value)| {
+            name.is_empty() || name.contains(['=', '\0']) || value.contains('\0')
+        }) {
+            return Err(ClientError::Configuration.into());
+        }
+        if !vars.is_empty() {
+            match &mut self.launch {
+                Launch::Codex(config) => config.environment.extend(vars.clone()),
+                Launch::Acp(setup) => setup.config = setup.config.clone().envs(vars),
+            }
+        }
+        Ok(self)
+    }
+
     /// Customize the receipt note for nonstandard stops. Blank notes use a stable fallback.
     pub fn with_stop_note(mut self, note: fn(Stop) -> String) -> Self {
         self.note = note;

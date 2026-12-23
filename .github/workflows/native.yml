@@ -61,7 +61,7 @@ jobs:
         if: steps.peers.outputs.cache-hit != 'true'
         with:
           repository: yitom486/acp-client-rs
-          ref: 56998b667f3e9844b313279cb117f27583a92caa
+          ref: f291fa2cd98cee392026af5b0fa3fec0bbbd6c2d
           path: acp-client-rs
           persist-credentials: false
       - name: Build pinned desktop and runtime test peers
