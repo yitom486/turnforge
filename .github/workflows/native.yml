@@ -13,8 +13,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 jobs:
   native:
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -30,16 +36,36 @@ jobs:
         with:
           path: turnforge
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: "false"
+          workspaces: turnforge
+          key: bindings-${{ hashFiles('turnforge/bindings/native/**/Cargo.lock') }}
+          save-if: ${{ github.ref_type != 'tag' }}
+      - name: Restore pinned test peers
+        id: peers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # The workflow pins the peer revision, feature set and binary names.
+          key: peers-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('turnforge/.github/workflows/native.yml') }}
+          path: |
+            acp-client-rs/target/debug/codex-test-server${{ runner.os == 'Windows' && '.exe' || '' }}
+            acp-client-rs/target/debug/acp-test-agent${{ runner.os == 'Windows' && '.exe' || '' }}
+            acp-client-rs/target/debug/runtime-test-agent${{ runner.os == 'Windows' && '.exe' || '' }}
       - uses: actions/checkout@v4
+        if: steps.peers.outputs.cache-hit != 'true'
         with:
           repository: yitom486/acp-client-rs
           ref: 56998b667f3e9844b313279cb117f27583a92caa
           path: acp-client-rs
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
       - name: Build pinned desktop and runtime test peers
+        if: steps.peers.outputs.cache-hit != 'true'
         run: |
           cargo build --manifest-path ../acp-client-rs/Cargo.toml --locked --features test-agent,runtimes --bin codex-test-server --bin acp-test-agent --bin runtime-test-agent
       - name: Check the public turnforge API
@@ -47,11 +73,10 @@ jobs:
           FORGEDESK_TEST_CODEX: ${{ github.workspace }}/acp-client-rs/target/debug/codex-test-server${{ runner.os == 'Windows' && '.exe' || '' }}
           TURNFORGE_RUNTIME_PEERS: ${{ github.workspace }}/acp-client-rs/target/debug
         run: |
-          cargo fmt --all --check
           features=native,chord,codex-reconcile,runtime-events,runtime-mcp,native-events
           cargo check -p turnforge --locked --no-default-features --features "$features"
           cargo clippy -p turnforge --locked --all-targets --features "$features" -- -D warnings
           cargo test -p turnforge --locked --features "$features" -- --include-ignored
           for entry in bindings/native bindings/native/preview; do
-            cargo check --manifest-path "$entry/Cargo.toml" --locked --features chord
+            cargo check --manifest-path "$entry/Cargo.toml" --target-dir target --locked --features chord
           done
