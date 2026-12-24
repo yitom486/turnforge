@@ -15,10 +15,15 @@ use crate::{
     Claim, Harness, Key, TraceContext,
     ports::{self, ExecutionStore},
 };
-use acp_client::OpenMode;
 pub use acp_client::{
-    Error as ClientError,
-    adapters::{codex, mcp, runtime::find_program, stdio},
+    Error as ClientError, OpenMode,
+    adapters::{
+        codex,
+        elicitation::{UrlDecision, UrlRequest},
+        mcp,
+        runtime::find_program,
+        stdio,
+    },
 };
 pub use agent_client_protocol::v1::schema::{
     ElicitationMode, ElicitationPropertySchema, ElicitationSchema, PermissionOptionKind,
